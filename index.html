@@ -150,6 +150,11 @@ main{padding:18px max(16px,env(safe-area-inset-right)) 110px max(16px,env(safe-a
 .chunk.late{border-style:dashed;border-color:var(--high);border-left:4px solid var(--high)}
 .chunk.block:not(.row) .t{white-space:normal;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
 .digits.long{font-size:19px}
+.cu-g{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:32px}
+.cu-row{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.cu-row.off .cu-t{color:var(--muted);text-decoration:line-through}
+.cu-t{font-size:14px;font-weight:600;line-height:1.35}
+@media(max-width:520px){.cu-row{grid-template-columns:1fr;gap:8px}}
 .tnote{font-size:13px;color:var(--muted);margin-top:4px;font-style:italic}
 .chunk.pinned{box-shadow:inset 0 0 0 1px var(--accent)}
 .run{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 24%,transparent),color-mix(in srgb,var(--accent) 10%,transparent));border:1px solid var(--accent);box-shadow:0 0 22px color-mix(in srgb,var(--accent) 35%,transparent);z-index:4}
@@ -752,6 +757,12 @@ function buildSchedule(){
     arr.forEach((u,j)=>{u.prev=arr[j-1]&&arr[j-1].e===u.s?arr[j-1]:null;u.next=arr[j+1]&&arr[j+1].s===u.e?arr[j+1]:null});
     days.push({key,count:{personal:0,work:0}});units.push(...arr);
   }
+  // sessions already worked today (and one running now) use up today's cap
+  if(days[0]){
+    const tk=days[0].key;
+    state.log.forEach(l=>{if(dayKey(l.start)!==tk)return;const t=byId[l.taskId];if(!t||t.context==='work'||t.nocap)return;days[0].count.personal+=Math.max(1,Math.round((l.mins||25)/(t.block?UNIT:25)))});
+    const rt=byId[runningId];if(rt&&rt.context!=='work'&&!rt.nocap)days[0].count.personal+=T.len?Math.round(T.len/UNIT):1;
+  }
   const runOk=u=>{if(S.longAfter>=99)return true;let b=0,p=u.prev;while(p&&p.fill){b++;p=p.prev}let f=0,n=u.next;while(n&&n.fill){f++;n=n.next}return b+f+1<=S.longAfter};
   const dlv=t=>{const d=parseDT(t.deadline);return d?d.getTime():Infinity};
   const rank=t=>{let r=PRI[t.priority]?.r??1;if(S.urgentFirst&&dlv(t)-now<48*36e5)r-=3;return r};
@@ -990,8 +1001,12 @@ function renderSide(){
   const tk=dayKey(new Date());
   const todayCh=sched.chunks.filter(c=>c.key===tk);
   const doneMins=state.log.filter(l=>dayKey(l.start)===tk).reduce((a,l)=>a+(l.mins||25),0);
-  const late=state.tasks.filter(t=>!t.completed&&!t.study&&sched.info[t.id]&&(sched.info[t.id].late||(sched.info[t.id].unplaced&&!sched.info[t.id].waitingOn)));
-  behindInfo().forEach(b=>{html+=`<div class="alert wait"><span>📖</span><div><b>Falling behind on ${esc(b.t.title)}.</b> ${b.gap?`${b.gap} session${b.gap===1?'':'s'} behind pace. `:''}${b.risk?'At this rate it won’t finish in time. ':''}You now need about ${dur(b.need*25)} a day, up from ${dur(b.plan*25)}.<div style="margin-top:8px"><button class="btn sm" data-act="revise">📖 Revise now</button></div></div></div>`});
+  const slipped=overdueTasks(),slippedIds=new Set(slipped.map(t=>t.id));
+  const late=state.tasks.filter(t=>!t.completed&&!t.study&&!slippedIds.has(t.id)&&sched.info[t.id]&&(sched.info[t.id].late||(sched.info[t.id].unplaced&&!sched.info[t.id].waitingOn)));
+  if(slipped.length)html+=`<div class="alert wait"><span>↻</span><div><b>${slipped.length} task${slipped.length===1?'':'s'} past ${slipped.length===1?'its':'their'} target day.</b> ${dur(slipped.reduce((a,t)=>a+leftMins(t),0))} of work since ${fmtDay(parseDT(slipped[0].deadline))}. Mark what you’ve done and replan the rest in one go.<div style="margin-top:8px"><button class="btn sm" data-act="catch-up">Catch up</button></div></div></div>`;
+  const behind=behindInfo().filter(b=>!slippedIds.has(b.t.id));
+  if(behind.length===1){const b=behind[0];html+=`<div class="alert wait"><span>📖</span><div><b>Falling behind on ${esc(b.t.title)}.</b> ${b.gap?`${b.gap} session${b.gap===1?'':'s'} behind pace. `:''}${b.risk?'At this rate it won’t finish in time. ':''}You now need about ${dur(b.need*25)} a day, up from ${dur(b.plan*25)}.<div style="margin-top:8px"><button class="btn sm" data-act="revise">📖 Revise now</button></div></div></div>`}
+  if(behind.length>1)html+=`<div class="alert wait"><span>📖</span><div><b>Behind on ${behind.length} study tasks.</b> ${behind.slice(0,3).map(b=>esc(b.t.title)).join(', ')}${behind.length>3?'…':''}<div style="margin-top:8px"><button class="btn sm" data-act="revise">📖 Revise now</button></div></div></div>`;
   const cd=chaseDue();if(cd.length)html+=`<div class="alert wait"><span>☎</span><div><b>${cd.length} on-hold task${cd.length>1?'s':''} to check.</b> Still waiting or ready? ${cd.slice(0,3).map(t=>esc(t.title)).join(', ')}${cd.length>3?'…':''}<div style="margin-top:8px"><button class="btn sm" data-act="chase-list">Open chase list</button></div></div></div>`;
   state.tasks.filter(t=>t.hold&&!t.completed&&t.deadline&&!t.soft&&dayDiff(parseDT(t.deadline))<=2).forEach(t=>{const dl=parseDT(t.deadline);html+=`<div class="alert wait"><span>‖</span><div><b>${esc(t.title)}</b> is on hold (${esc(t.hold.reason.toLowerCase())}) but ${dl<new Date()?'was due':'is due'} ${relDay(dl)} ${fmtT(dl)}. Chase it up or move the deadline.<div style="margin-top:8px" class="btn-row"><button class="btn sm" data-act="resume-task" data-id="${t.id}">▶ Resume</button><button class="btn sm ghost" data-act="edit-task" data-id="${t.id}">Edit</button></div></div></div>`});
   if(late.length)html+=`<div class="alert"><span>⚠</span><div><b>${late.length} task${late.length>1?'s':''} at risk.</b> ${late.slice(0,3).map(t=>esc(t.title)).join(', ')}${late.length>3?'…':''} won’t finish before the deadline. Free up time, raise the priority or move the deadline.</div></div>`;
@@ -1245,9 +1260,9 @@ function renderMini(){
 function behindInfo(){
   const out=[],now=Date.now();
   state.tasks.filter(t=>t.study&&!t.completed&&!t.hold&&t.deadline).forEach(t=>{
-    const dl=parseDT(t.deadline).getTime(),st=t.created||now;if(dl<=st)return;
+    const dl=parseDT(t.deadline).getTime(),st=Math.max(t.created||now,startOf(t),t.paceFrom?parseKey(t.paceFrom).getTime():0);if(dl<=st)return;
     const expected=t.chunks*Math.min(1,Math.max(0,(now-st)/(dl-st)));
-    const gap=Math.floor(expected-t.done);
+    const gap=dl-st<2*864e5?0:Math.floor(expected-t.done); // a task meant for one day has no pace to fall behind
     const daysLeft=Math.max(1,(dl-now)/864e5),need=(t.chunks-t.done)/daysLeft,plan=t.chunks/((dl-st)/864e5);
     const i=sched.info[t.id];
     if(gap>=2||(i&&(i.late||i.unplaced)))out.push({t,gap:Math.max(gap,0),need,plan,risk:!!(i&&(i.late||i.unplaced))});
@@ -1256,10 +1271,106 @@ function behindInfo(){
 }
 let behindPrompted=false;
 function promptIfBehind(){
-  if(behindPrompted)return;const b=behindInfo()[0];if(!b)return;
+  if(behindPrompted||sheetOpen())return;const c=overdueTasks(),b=behindInfo()[0];if(!c.length&&!b)return;
   const k='focusline.nudge.'+dayKey(new Date());try{if(localStorage.getItem(k))return;localStorage.setItem(k,'1')}catch(e){}
   behindPrompted=true;
-  toast(`You’re ${b.gap} session${b.gap===1?'':'s'} behind on ${b.t.title}`,'Revise now',openReviseSheet);
+  if(c.length)toast(`${c.length} task${c.length===1?' is':'s are'} past ${c.length===1?'its':'their'} target day`,'Catch up',openCatchupSheet);
+  else toast(`You’re ${b.gap} session${b.gap===1?'':'s'} behind on ${b.t.title}`,'Revise now',openReviseSheet);
+}
+
+/* ================= catch up ================= */
+/* Personal and study tasks whose day has gone. Work deadlines are real, so they stay with the “at risk” alert. */
+function overdueTasks(){
+  const today=startOfDay(new Date()),T=state.timer;
+  return state.tasks.filter(t=>!t.completed&&!t.hold&&t.context!=='work'&&t.deadline&&parseDT(t.deadline)<today&&!(T&&T.phase==='focus'&&T.taskId===t.id))
+    .sort((a,b)=>parseDT(a.deadline)-parseDT(b.deadline)||a.created-b.created);
+}
+function dropTasks(ids){
+  state.tasks=state.tasks.filter(t=>!ids.has(t.id));
+  state.tasks.forEach(t=>t.blockers=(t.blockers||[]).filter(b=>!ids.has(b)));
+  state.pins=state.pins.filter(p=>!ids.has(p.taskId));
+  if(state.timer&&ids.has(state.timer.taskId))state.timer=null;
+}
+/* Works out the catch-up plan on a copy: nothing is saved. choices = {taskId:'done'|'drop'}, anything else is still to do. */
+function planCatchup(choices,cap){
+  const real=state;state=JSON.parse(JSON.stringify(real));
+  try{
+    const late=new Set(overdueTasks().map(t=>t.id)),moved=new Set();
+    late.forEach(id=>{if(choices[id]==='done')completeTask(task(id))});
+    dropTasks(new Set([...late].filter(id=>choices[id]==='drop')));
+    state.settings.dailyCap=cap;
+    // Give each slipped task the day it is really planned for. New dates can reorder the plan, so repeat until it settles.
+    let sch=buildSchedule();
+    for(let n=0;n<12;n++){
+      let changed=false;
+      for(const t of state.tasks){
+        if(t.completed||t.hold||t.context==='work'||!t.deadline||!(t.soft||late.has(t.id)))continue;
+        const i=sch.info[t.id];if(!i||!i.first||i.unplaced)continue;
+        const cs=sch.chunks.filter(c=>c.taskId===t.id),end=Math.max(...cs.map(c=>c.end));
+        if(end<=parseDT(t.deadline).getTime())continue;
+        const day=dayKey(end-1);let dl=day+'T'+(t.deadline.split('T')[1]||'22:30');if(parseDT(dl)<end)dl=day+'T23:59';
+        const p=t.projectId&&proj(t.projectId);if(p&&p.deadline&&parseDT(dl)>parseDT(p.deadline))dl=p.deadline; // never aim past the exam
+        if(parseDT(dl)<=parseDT(t.deadline))continue;
+        t.deadline=dl;t.paceFrom=dayKey(i.first);moved.add(t.id);changed=true;
+      }
+      if(!changed)break;
+      sch=buildSchedule();
+    }
+    const open=t=>t&&!t.completed&&!t.hold,left=[...late].map(task).filter(open);
+    const lastEnd=ts=>Math.max(0,...sch.chunks.filter(c=>ts.has(c.taskId)).map(c=>c.end));
+    const clears=lastEnd(new Set(left.map(t=>t.id)));
+    const exams=state.projects.filter(p=>p.deadline&&!p.completed&&parseDT(p.deadline)>new Date()).map(p=>{
+      const ts=state.tasks.filter(t=>t.projectId===p.id&&open(t)),ids=new Set(ts.map(t=>t.id)),dl=parseDT(p.deadline).getTime();
+      const over=ts.filter(t=>sch.info[t.id].unplaced||sch.chunks.some(c=>c.taskId===t.id&&c.end>dl)).length;
+      return{p,n:ts.length,over,end:lastEnd(ids),dl}}).filter(x=>x.n);
+    const examIds=new Set(exams.map(x=>x.p.id));
+    const wontFit=state.tasks.filter(t=>open(t)&&t.context!=='work'&&!examIds.has(t.projectId)&&sch.info[t.id].unplaced).length;
+    const until=clears?dayDiff(clears)+1:0,personal=sch.chunks.filter(c=>c.start<=clears&&task(c.taskId).context!=='work');
+    return{state,left:left.length,moved:moved.size,clears,settles:lastEnd(new Set([...moved].filter(id=>open(task(id))))),exams,wontFit,horizon:sch.horizon,perDay:until?personal.reduce((a,c)=>a+c.n,0)/until:0};
+  }finally{state=real}
+}
+function openCatchupSheet(){
+  const list=overdueTasks();if(!list.length){toast('You’re up to date');return}
+  const choices={},listed=new Set(list.map(t=>t.id));let cap=state.settings.dailyCap;
+  const caps=[...new Set([4,6,8,10,cap])].sort((a,b)=>a-b);
+  const groups=[];list.forEach(t=>{const p=t.projectId&&proj(t.projectId)||null;let g=groups.find(x=>x.p===p);if(!g)groups.push(g={p,ts:[]});g.ts.push(t)});
+  const segs=[['todo','To do'],['done','Done'],['drop','Drop']];
+  openSheet(`${sheetHead('Catch up')}<div class="form" id="cu">
+    <p style="margin:0">${list.length} task${list.length===1?' has':'s have'} slipped past ${list.length===1?'its':'their'} day. Say what you’ve already done, pick a pace, and the rest gets new days in one go.</p>
+    ${groups.map((g,i)=>`<div class="field"><div class="cu-g"><span class="lbl">${g.p?`<span class="ptag" style="--pj:${g.p.color}">${esc(projTag(g.p))}</span>${esc(g.p.name)}`:'Other'} · ${g.ts.length}</span>${g.ts.length>1?`<button type="button" class="btn ghost sm" data-cu-all="${i}">All done</button>`:''}</div>
+      ${g.ts.map(t=>`<div class="cu-row" data-cu="${t.id}"><div><div class="cu-t">${esc(t.title)}</div><div class="help">Was ${fmtDay(parseDT(t.deadline))} · ${dur(leftMins(t))} left</div></div><div class="seg" role="group" aria-label="${esc(t.title)}">${segs.map(([k,l])=>`<button type="button" data-v="${k}" aria-pressed="${k==='todo'}">${l}</button>`).join('')}</div></div>`).join('')}</div>`).join('')}
+    <p class="help">Marking a task done also marks the earlier ones it depends on. Drop removes it from your plan. Part done? Leave it as To do and change its time left afterwards.</p>
+    <div class="field"><span class="lbl">Most personal sessions in one day</span><div class="chips" id="cu-cap">${caps.map(n=>`<button type="button" class="chip" data-cap="${n}" aria-pressed="${n===cap}">${n} · ${dur(n*25)}</button>`).join('')}</div></div>
+    <div id="cu-out" class="prev" aria-live="polite"></div>
+    <div class="sheet-f"><button type="button" class="btn ghost" data-act="close">Not now</button><button type="button" class="btn primary" id="cu-go">Replan</button></div></div>`,root=>{
+    const draw=()=>{
+      $$('[data-cu]',root).forEach(el=>{const v=choices[el.dataset.cu]||'todo';el.classList.toggle('off',v!=='todo');$$('[data-v]',el).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))});
+      $$('[data-cap]',root).forEach(b=>b.setAttribute('aria-pressed',+b.dataset.cap===cap));
+      const r=planCatchup(choices,cap),row=(c,a,b)=>`<div class="prow" style="--pc:var(--${c})"><div><div style="font-weight:600">${a}</div><div class="muted" style="font-size:13px;margin-top:2px">${b}</div></div></div>`;
+      let h=r.left?r.clears?row('accent',`Overdue work done by ${fmtDay(r.clears)}`,`About ${fmtN(r.perDay)} sessions a day until then. ${r.moved} task${r.moved===1?' gets':'s get'} a new target day${dayKey(r.settles)>dayKey(r.clears)&&!r.exams.some(x=>x.over)?`, and you’re back on your original dates after ${fmtDay(r.settles)}`:''}`):row('high','No free time to catch up',`Nothing fits in the next ${r.horizon} days`):row('ok','Nothing left to catch up',r.moved?`${r.moved} later task${r.moved===1?' gets':'s get'} a new target day`:'Your plan carries on as it was');
+      r.exams.forEach(x=>{const nm=esc(x.p.name),d=Math.round((startOfDay(x.dl)-startOfDay(x.end))/864e5);
+        h+=x.over?row('high',`${nm}: ${x.over} task${x.over===1?'':'s'} won’t be finished in time`,`Deadline ${fmtDay(x.dl)}. Try more sessions a day, or drop something`):row('ok',`${nm}: all done before ${fmtDay(x.dl)}`,`Last session ${fmtDay(x.end)}${d>0?`, ${d} day${d===1?'':'s'} before`:', the same day'}`)});
+      if(r.wontFit)h+=row('med',`${r.wontFit} other task${r.wontFit===1?' doesn’t':'s don’t'} fit in the next ${r.horizon} days`,'They stay on your list and are planned when there’s room');
+      if(cap!==state.settings.dailyCap)h+=`<p class="help">This also changes your daily limit from ${state.settings.dailyCap} to ${cap}. You can change it back in Routine.</p>`;
+      $('#cu-out').innerHTML=h;
+    };
+    const markDone=id=>{if(!listed.has(id)||choices[id]==='done')return;choices[id]='done';(task(id)?.blockers||[]).forEach(b=>{if(choices[b]!=='drop')markDone(b)})};
+    root.querySelector('#cu').addEventListener('click',e=>{
+      const v=e.target.closest('[data-cu] [data-v]'),all=e.target.closest('[data-cu-all]'),c=e.target.closest('[data-cap]');
+      if(v){const id=v.closest('[data-cu]').dataset.cu;if(v.dataset.v==='done')markDone(id);else choices[id]=v.dataset.v}
+      else if(all)groups[+all.dataset.cuAll].ts.forEach(t=>markDone(t.id));
+      else if(c)cap=+c.dataset.cap;
+      else{if(e.target.closest('#cu-go'))applyCatchup(choices,cap);return}
+      draw();
+    });
+    draw();
+  });
+}
+function applyCatchup(choices,cap){
+  const before=JSON.stringify(state),r=planCatchup(choices,cap);
+  backupLocal('Before catching up');
+  state=r.state;save();closeSheet();refresh({animate:true});
+  toast(r.left&&r.clears?`Replanned. Overdue work done by ${fmtDay(r.clears)}`:'Plan updated','Undo',()=>{state=migrate(JSON.parse(before));save();refresh({animate:true})});
 }
 
 /* ================= tasks view ================= */
@@ -1866,6 +1977,7 @@ document.addEventListener('click',e=>{
     case 'hold-task':{const t=task(id);if(state.timer&&state.timer.taskId===id&&state.timer.phase==='focus'){toast('Finish or stop the running session first');break}closeSheet();openHoldSheet(t);break}
     case 'resume-task':{const t=task(id);const inChase=$('#sheet-wrap').classList.contains('open')&&$('#sheet .sheet-h h2').textContent==='Chase list';delete t.hold;save();closeSheet();refresh({animate:true});if(inChase&&state.tasks.some(x=>x.hold&&!x.completed))openChaseSheet();toast(`Back on the plan: “${t.title}”`,'Start now',()=>startTimer(id));break}
     case 'revise':openReviseSheet();break;
+    case 'catch-up':openCatchupSheet();break;
     case 'log-session':{const t=task(id);closeSheet();creditMinutes(id,25);save();refresh();if(t.study){if(t.done>=t.chunks-1e-6)completeWithUndo(t);else toast('Session logged')}else setTimeout(()=>askRemaining(id),80);break}
     case 'pin-here':{const c=sched.chunks.find(x=>x.cid===a.dataset.cid);if(c){setPin(c,c.key,c.s);save();closeSheet();refresh();toast(`Pinned to ${fmtT(c.start)}. Other sessions will work around it`)}break}
     case 'unpin':{state.pins=state.pins.filter(p=>p.id!==a.dataset.pid);save();closeSheet();refresh({diff:true,diffMsg:'Unpinned'});break}
