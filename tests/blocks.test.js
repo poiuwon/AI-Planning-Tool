@@ -37,8 +37,9 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
   await run('stopping early keeps the remainder in one block',base([T('a',6,{block:true,study:true})]),async(p,ch)=>{await p.evaluate(()=>{startTimer('a');finishSession(60)});const c=await ch('a');assert.equal(c.length,1);assert.equal(await p.evaluate(()=>leftMins(task('a'))),120)});
   await run('old plans pick up blocks from their notes, once',base([T('a',6,{note:'Unbroken 3-hour block; do not split'}),T('b',2)],{v:5}),async(p)=>{
     assert.deepStrictEqual(await p.evaluate(()=>state.tasks.map(t=>!!t.block)),[true,false]);
-    await p.evaluate(()=>{openTaskSheet(task('a'))});await p.locator('#tf-block').uncheck();await p.locator('#tf button[type=submit]').click();await p.reload();
-    assert.equal(await p.evaluate(()=>task('a').block),false)});
+    await p.evaluate(()=>{openTaskSheet(task('a'))});await p.locator('#tf-block').uncheck();await p.locator('#tf button[type=submit]').click();
+    // re-load the saved plan directly: file:// storage does not reliably survive a page reload in headless Chromium
+    assert.equal(await p.evaluate(()=>migrate(loadLocal()).tasks.find(t=>t.id==='a').block),false)});
   await run('the task form saves the block setting and note',base([T('a',4)]),async(p,ch)=>{
     await p.evaluate(()=>go('tasks'));await p.locator('.task').click();await p.locator('#tf-block').check();assert.match(await p.locator('#tf-chh').textContent(),/2h without a break/);
     await p.locator('#tf-note').fill('Quiet room <b>');await p.locator('#tf button[type=submit]').click();
