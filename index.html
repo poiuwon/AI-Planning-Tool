@@ -264,6 +264,19 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none}
 .blist{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:8px;background:var(--bg)}
 .blist label{display:flex;gap:10px;align-items:center;padding:6px;border-radius:8px;cursor:pointer;font-size:15px}
 .blist label:hover{background:var(--panel2)}
+.ready{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);font-size:14px}
+.trend{position:relative}
+.trend svg{display:block;width:100%;height:auto;overflow:visible}
+.trend text{font:500 12px var(--f-mono);fill:var(--muted)}
+.trend text.v{font-weight:700;font-size:13px;fill:var(--text)}
+.trend .pt{cursor:pointer;outline:none}
+.trend .pt:hover .dot,.trend .pt:focus .dot{r:7px}
+.trend .tip{position:absolute;transform:translate(-50%,-100%);background:var(--raised);border:1px solid var(--line2);border-radius:10px;padding:6px 10px;font-size:13px;pointer-events:none;white-space:nowrap;z-index:2}
+.trend .tip[hidden]{display:none}
+.topic{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center}
+.topic .track{grid-column:1/-1}
+.srow2{display:grid;grid-template-columns:minmax(0,1fr) 58px 58px 40px;gap:6px;align-items:center}
+.srow2 input{min-height:42px;padding:8px}
 .swatches{display:flex;gap:10px;flex-wrap:wrap}
 .swatch{width:34px;height:34px;border-radius:50%;border:3px solid transparent;cursor:pointer;background:var(--c)}
 .swatch[aria-pressed="true"]{border-color:var(--text)}
@@ -437,7 +450,7 @@ function inferBlock(t){if(t.block==null&&!t.completed&&BLOCK_RE.test((t.title||'
 function migrate(s){
   s.settings={...DEFAULT_SETTINGS,...(s.settings||{})};
   s.settings.restDays=Array.isArray(s.settings.restDays)?[...s.settings.restDays]:[];
-  for(const key of ['routine','events','projects','tasks','log','habits','habitLog','pins','estLog','history','skips','gcalHidden']) if(!Array.isArray(s[key])) s[key]=[];
+  for(const key of ['routine','events','projects','tasks','log','habits','habitLog','pins','estLog','history','skips','gcalHidden','scores']) if(!Array.isArray(s[key])) s[key]=[];
   for(const key of ['plans','reviewed','chasePrompted']) if(!s[key]||typeof s[key]!=='object'||Array.isArray(s[key])) s[key]={};
   s.tasks.forEach(t=>{t.blockers=t.blockers||[];t.done=t.done||0;t.context=t.context||'personal';if(t.est==null)t.est=t.chunks});
   if((s.v||1)<2){
@@ -498,7 +511,7 @@ let pendingRemote=null;
 function seedLike(s){
   if(!s)return true;if(s.pristine)return true;
   const ts=(s.tasks||[]).map(t=>t.created||0);
-  const fresh=!(s.log||[]).length&&!(s.habitLog||[]).length&&!(s.estLog||[]).length&&(s.tasks||[]).every(t=>!t.done&&!t.completed&&!t.hold)&&Object.keys(s.plans||{}).length<=1&&(!ts.length||Math.max(...ts)-Math.min(...ts)<10000);
+  const fresh=!(s.log||[]).length&&!(s.scores||[]).length&&!(s.habitLog||[]).length&&!(s.estLog||[]).length&&(s.tasks||[]).every(t=>!t.done&&!t.completed&&!t.hold)&&Object.keys(s.plans||{}).length<=1&&(!ts.length||Math.max(...ts)-Math.min(...ts)<10000);
   return fresh;
 }
 const BK='focusline.backups';
@@ -936,7 +949,7 @@ function uncompleteTask(t){
   if(t.spawnId){const sp=task(t.spawnId);if(sp&&!sp.done)state.tasks=state.tasks.filter(x=>x.id!==t.spawnId);t.spawnId=null}
   if(t.histAdded){const i=state.history.map(h=>h.title).lastIndexOf(t.title);if(i>=0)state.history.splice(i,1);t.histAdded=false}
 }
-function completeWithUndo(t){completeTask(t);save();refresh({diff:true});toast(`Completed “${t.title}”${t.spawnId?' · next one added':''}`,'Undo',()=>{uncompleteTask(t);save();refresh()})}
+function completeWithUndo(t){completeTask(t);save();refresh({diff:true});toast(`Completed “${t.title}”${t.spawnId?' · next one added':''}`,'Undo',()=>{uncompleteTask(t);if($('#sc'))closeSheet();save();refresh()});promptScore(t)}
 function creditMinutes(id,mins,startTs){
   const t=task(id);if(!t)return;
   t.done+=mins/state.settings.focus;
@@ -1268,7 +1281,7 @@ function finishSession(mins){
   creditMinutes(id,mins,T.startedAt);
   startBreak(id);chime(true);releaseWake();
   save();closeSheet();refresh();
-  if(t&&t.study){if(t.done>=t.chunks-1e-6){completeTask(t);save();refresh();toast(`“${t.title}” complete`)}else toast(`Logged ${dur(mins)} of ${t.title}`)}
+  if(t&&t.study){if(t.done>=t.chunks-1e-6){completeTask(t);save();refresh();toast(`“${t.title}” complete`);promptScore(t)}else toast(`Logged ${dur(mins)} of ${t.title}`)}
   else setTimeout(()=>askRemaining(id),80);
 }
 function tick(){
@@ -1527,6 +1540,7 @@ function renderProjects(){
       <div><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px"><span class="muted">${dur(dn*25)} of ${dur(tot*25)} done</span><span class="mono" style="font-weight:700">${tot?Math.round(dn/tot*100):0}%</span></div><div class="bar"><i style="width:${tot?dn/tot*100:0}%"></i></div></div>
       ${extBlock?`<div class="alert info"><span>🔒</span><div>Starts once <b>${esc(extBlock.title)}</b> is finished.</div></div>`:''}
       ${finish&&!extBlock?`<div style="font-size:14px;color:${risk?'var(--high)':'var(--ok)'};font-weight:600">${risk?'⚠ Some steps will miss the deadline at the current pace':'On track · last step planned for '+fmtDay(finish)}</div>`:''}
+      ${readyLine(p)}
       ${p.collapsed?(()=>{const open=steps.map((s,i)=>[s,i]).filter(([s])=>!s.completed);const dn=steps.length-open.length;
         return `<div class="steps">${open.slice(0,2).map(([s,i])=>stepRow(s,i)).join('')||'<div class="muted" style="padding:8px 0">No open steps.</div>'}</div><button class="btn ghost sm" data-act="toggle-proj" data-id="${p.id}" style="align-self:flex-start">▸ Show all ${steps.length} step${steps.length===1?'':'s'}${dn?` (${dn} done)`:''}</button>`})()
       :`<div class="steps">${steps.map((s,i)=>stepRow(s,i)).join('')||'<div class="muted" style="padding:8px 0">No steps yet.</div>'}</div>${steps.length>4?`<button class="btn ghost sm" data-act="toggle-proj" data-id="${p.id}" style="align-self:flex-start">▴ Collapse</button>`:''}`}
@@ -1541,6 +1555,121 @@ function renderProjects(){
     h+='</div>';
   }
   v.innerHTML=h;
+}
+
+/* ================= exam readiness ================= */
+const TARGET=60,RECENT=2; // default target %, and how many recent tests a topic's figure uses
+const pct=(g,o)=>o?g/o*100:0,pc=x=>Math.round(x)+'%';
+const targetOf=p=>p.target||TARGET;
+const isMarking=t=>/^mark\b.*\b(test|paper|mock|exam)\b/i.test(t.title);
+const isPaper=t=>!isMarking(t)&&/\b(practice test|past paper|mock|timed paper)\b/i.test(t.title);
+const paperName=t=>{const n=t.title.replace(/^mark\s+(the\s+)?/i,'').split(/[;,:(]/)[0].trim();return n.charAt(0).toUpperCase()+n.slice(1)};
+const scoresOf=pid=>state.scores.filter(x=>x.projectId===pid).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.at-b.at);
+const pendingScore=pid=>state.tasks.filter(t=>t.projectId===pid&&t.completed&&isMarking(t)&&!state.scores.some(x=>x.taskId===t.id)).sort((a,b)=>(b.completedAt||0)-(a.completedAt||0))[0]||null;
+/* Marks per topic over the last couple of tests that covered it, weakest first */
+function topicStats(pid){
+  const by={};
+  scoresOf(pid).reverse().forEach(x=>(x.topics||[]).forEach(t=>{const k=t.name.toLowerCase(),o=by[k]=by[k]||{name:t.name,got:0,of:0,n:0};if(o.n<RECENT){o.got+=t.got;o.of+=t.of;o.n++}}));
+  return Object.values(by).map(o=>({...o,pct:pct(o.got,o.of)})).sort((a,b)=>a.pct-b.pct);
+}
+const practiceFor=(pid,name)=>state.tasks.find(t=>t.projectId===pid&&!t.completed&&t.topic&&t.topic.toLowerCase()===name.toLowerCase());
+/* Topic names to offer: the "Pensions: rework notes" style headings already in the project */
+function topicIdeas(pid){
+  const out=new Map();
+  state.tasks.filter(t=>t.projectId===pid&&!t.topic).forEach(t=>{const m=t.title.match(/^([^:;,.(]{3,28}):/);if(!m)return;const n=m[1].trim();
+    if(n.split(/\s+/).length<=3&&!/\d|\b(test|paper|mock|exam|review|post-mortem|keep-warm)\b/i.test(n))out.set(n.toLowerCase(),n)});
+  return [...out.values()].slice(0,8);
+}
+function promptScore(t){if(isMarking(t)&&t.projectId&&proj(t.projectId)&&!state.scores.some(x=>x.taskId===t.id)&&!sheetOpen())openScoreSheet(t.projectId,null,t)}
+function readyLine(p){
+  const list=scoresOf(p.id),pend=pendingScore(p.id);
+  if(!list.length&&!p.deadline&&!pend)return'';
+  const add=pend?`<button class="btn sm primary" data-act="add-score" data-id="${p.id}" data-t="${pend.id}">Add ${esc(paperName(pend))} score</button>`:'';
+  if(!list.length)return `<div class="ready"><span class="muted">Exam readiness: no test scores yet</span>${add||`<button class="btn sm" data-act="add-score" data-id="${p.id}">+ Add score</button>`}</div>`;
+  const x=list[list.length-1],v=pct(x.got,x.of),T=targetOf(p),w=topicStats(p.id)[0];
+  return `<div class="ready"><div><b>${v>=T?'✓':'⚠'} Latest test ${pc(v)}</b> <span class="muted">· target ${T}%${w&&w.pct<T?`<br>Weakest: ${esc(w.name)} ${pc(w.pct)}`:''}</span></div><div class="btn-row">${add}<button class="btn sm" data-act="ready" data-id="${p.id}">Exam readiness</button></div></div>`;
+}
+function trendSvg(list,T){
+  const W=520,H=190,L=44,Rt=24,t0=22,b0=H-28,n=list.length,X=i=>L+18+(W-L-Rt-36)*(n>1?i/(n-1):.5),Y=v=>b0-(b0-t0)*v/100;
+  const vs=list.map(x=>pct(x.got,x.of)),every=Math.ceil(n/6);
+  let g='';[0,50,100].forEach(v=>g+=`<line x1="${L}" x2="${W-Rt}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end">${v}%</text>`);
+  g+=`<line x1="${L}" x2="${W-Rt}" y1="${Y(T)}" y2="${Y(T)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4"/>`;
+  g+=`<polyline points="${vs.map((v,i)=>X(i)+','+Y(v)).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  list.forEach((x,i)=>{const v=vs[i],d=parseKey(x.date);
+    g+=`<g class="pt" tabindex="0" role="img" data-i="${i}" data-x="${X(i)/W*100}" data-y="${(Y(v)-12)/H*100}" aria-label="${esc(x.title)}, ${fmtDay(d)}: ${pc(v)}"><circle cx="${X(i)}" cy="${Y(v)}" r="18" fill="transparent"/><circle class="dot" cx="${X(i)}" cy="${Y(v)}" r="5" fill="var(--accent)" stroke="var(--panel)" stroke-width="2"/></g>`;
+    if((n-1-i)%every===0)g+=`<text x="${X(i)}" y="${H-8}" text-anchor="middle">${d.getDate()} ${MON[d.getMonth()]}</text>`});
+  const lv=vs[n-1],below=vs[n-2]>lv;
+  g+=`<text class="v" x="${X(n-1)}" y="${below&&Y(lv)+24<b0?Y(lv)+24:Y(lv)-13}" text-anchor="middle">${pc(lv)}</text>`;
+  return `<div class="trend"><svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Test scores over time">${g}</svg><div class="tip" hidden></div></div><div class="legend"><span><svg width="22" height="8" aria-hidden="true" style="vertical-align:middle;margin-right:6px"><line x1="0" x2="22" y1="4" y2="4" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4"/></svg>Your target, ${T}%</span></div>`;
+}
+function openReadySheet(pid){
+  const p=proj(pid);if(!p)return;
+  const list=scoresOf(pid),T=targetOf(p),tops=topicStats(pid),dl=parseDT(p.deadline),pend=pendingScore(pid);
+  const last=list[list.length-1],prev=list[list.length-2],lv=last?pct(last.got,last.of):0,df=prev?Math.round(lv)-Math.round(pct(prev.got,prev.of)):0;
+  const topicRow=t=>{const pr=practiceFor(pid,t.name),low=t.pct<T,i=pr&&sched.info[pr.id];
+    return `<div class="topic"><div style="min-width:0"><b>${esc(t.name)}</b><div class="muted" style="font-size:13px">${low?'⚠ Below target':'✓ On target'} · ${fmtN(t.got)} of ${fmtN(t.of)} marks${t.n>1?` over the last ${t.n} tests`:', one test so far'}</div></div><div class="mono" style="font-weight:700">${pc(t.pct)}</div>
+      <div class="track" role="img" aria-label="${esc(t.name)} ${pc(t.pct)}, target ${T}%"><i style="width:${Math.min(100,t.pct)}%"></i><b style="left:${T}%"></b></div>
+      ${pr?`<div class="muted" style="grid-column:1/-1;font-size:13px">Extra practice planned${i&&i.first?`: ${relDay(i.first)} ${fmtT(i.first)}`:''}</div>`:low?`<button class="btn sm" style="justify-self:start" data-act="add-practice" data-id="${pid}" data-n="${esc(t.name)}">+ Plan ${dur(practiceLen(t,T)*25)} extra practice</button>`:''}</div>`};
+  openSheet(`${sheetHead(`${esc(p.name)} readiness`)}<div class="form" id="ready">
+    ${last?`<div class="summary"><div class="stat"><b>${pc(lv)}</b><span>Latest test</span></div><div class="stat"><b>${prev?(df>0?'+':df<0?'−':'')+Math.abs(df):'–'}</b><span>Points since last test</span></div><div class="stat"><b>${dl?Math.max(0,dayDiff(dl)):'–'}</b><span>Days to exam</span></div></div>
+    <div>${lv>=T?`✓ Your latest score is at or above your ${T}% target.`:`⚠ Your latest score is ${Math.max(1,Math.round(T-lv))} point${Math.max(1,Math.round(T-lv))===1?'':'s'} below your ${T}% target.`}</div>`:'<div class="empty">Add your first test score to see where you stand.</div>'}
+    ${pend?`<div class="hint"><span>${esc(paperName(pend))} is marked but has no score yet.</span><button class="btn sm" data-act="add-score" data-id="${pid}" data-t="${pend.id}">Add it</button></div>`:''}
+    ${list.length>1?`<h3>Score trend</h3>${trendSvg(list,T)}`:last?'<p class="help">Your trend appears after a second test.</p>':''}
+    ${last?`<h3>Topics, weakest first</h3>${tops.length?tops.map(topicRow).join(''):'<p class="help">No topic marks yet. Tap a test below to add them.</p>'}`:''}
+    ${last?`<h3>Your tests</h3><div class="rlist">${[...list].reverse().map(x=>`<button class="rrow" style="text-align:left;grid-template-columns:1fr auto" data-act="edit-score" data-id="${x.id}"><span><span class="tt" style="display:block">${esc(x.title)}</span><span class="sub">${fmtDay(parseKey(x.date))} · ${fmtN(x.got)} of ${fmtN(x.of)} marks</span></span><span class="mono" style="font-weight:700">${pc(pct(x.got,x.of))}</span></button>`).join('')}</div>`:''}
+    <div class="field"><label for="rd-t">Your target</label><select id="rd-t">${[...new Set([50,55,60,65,70,75,80,T])].sort((a,b)=>a-b).map(v=>`<option value="${v}" ${v===T?'selected':''}>${v}%</option>`).join('')}</select><p class="help">Set this to at least your exam’s pass mark.</p></div>
+    <div class="sheet-f"><button class="btn primary" data-act="add-score" data-id="${pid}">+ Add score</button></div></div>`,root=>{
+    $('#rd-t').addEventListener('change',e=>{p.target=Number(e.target.value);save();refresh();openReadySheet(pid)});
+    const tip=$('.trend .tip',root);if(!tip)return;
+    const show=g=>{const x=list[+g.dataset.i];tip.replaceChildren();const b=document.createElement('b'),s=document.createElement('span');b.textContent=pc(pct(x.got,x.of));s.className='muted';s.textContent=` ${x.title}, ${fmtDay(parseKey(x.date))}`;tip.append(b,s);tip.hidden=false;
+      const box=tip.parentElement.clientWidth,half=tip.offsetWidth/2;tip.style.left=Math.max(half,Math.min(box-half,g.dataset.x/100*box))+'px';tip.style.top=g.dataset.y+'%'};
+    $$('.trend .pt',root).forEach(g=>{g.addEventListener('pointerenter',()=>show(g));g.addEventListener('click',()=>show(g));g.addEventListener('focus',()=>show(g));['pointerleave','blur'].forEach(k=>g.addEventListener(k,()=>tip.hidden=true))});
+  });
+}
+function openScoreSheet(pid,x,t){
+  const p=proj(pid);if(!p)return;const list=scoresOf(pid),last=list[list.length-1];
+  const names=x?[]:[...new Set(list.slice(-RECENT).reverse().flatMap(s=>(s.topics||[]).map(k=>k.name)))];
+  const row=(n='',g='',o='')=>`<div class="srow2"><input data-k="n" value="${esc(n)}" placeholder="Topic" aria-label="Topic" maxlength="40"><input data-k="g" type="number" inputmode="decimal" min="0" step="any" value="${g}" placeholder="Got" aria-label="Marks you got" class="mono"><input data-k="o" type="number" inputmode="decimal" min="0" step="any" value="${o}" placeholder="Of" aria-label="Marks available" class="mono"><button type="button" class="icon-btn" data-rm aria-label="Remove topic">✕</button></div>`;
+  openSheet(`${sheetHead(x?'Edit score':'Add a test score')}<form class="form" id="sc" novalidate>
+    <div class="two"><div class="field"><label for="sc-n">Test</label><input id="sc-n" value="${esc(x?x.title:t?paperName(t):'')}" placeholder="e.g. Practice Test 1" maxlength="60"></div><div class="field"><label for="sc-d">Date</label><input id="sc-d" type="date" value="${x?x.date:dayKey(new Date())}"></div></div>
+    <div class="two"><div class="field"><label for="sc-g">Marks you got</label><input id="sc-g" type="number" inputmode="decimal" min="0" step="any" class="mono" value="${x?x.got:''}"></div><div class="field"><label for="sc-o">Marks available</label><input id="sc-o" type="number" inputmode="decimal" min="0" step="any" class="mono" value="${x?x.of:last?last.of:''}"></div></div>
+    <div class="field"><span class="lbl">Marks by topic (optional)</span><p class="help">This is how the planner finds your weakest areas. Use the same topic names each time, and leave out any this test didn’t cover.</p>
+      <div id="sc-t" class="form" style="gap:8px">${x?(x.topics||[]).map(k=>row(k.name,k.got,k.of)).join(''):names.map(n=>row(n)).join('')}</div>
+      <div class="chips" id="sc-i"></div></div>
+    <div class="sheet-f">${x?`<button type="button" class="btn danger spacer" data-act="del-score" data-id="${x.id}">Delete</button>`:`<button type="button" class="btn ghost spacer" data-act="close">Not now</button>`}<button class="btn primary" type="submit">Save score</button></div></form>`,root=>{
+    const box=$('#sc-t'),rows=()=>$$('.srow2',box),val=(r,k)=>$(`[data-k=${k}]`,r).value.trim(),known=[...new Set([...list.flatMap(s=>(s.topics||[]).map(k=>k.name)),...topicIdeas(pid)])];
+    const ideas=()=>{const have=new Set(rows().map(r=>val(r,'n').toLowerCase()));$('#sc-i').innerHTML=known.filter(n=>!have.has(n.toLowerCase())).slice(0,10).map(n=>`<button type="button" class="chip" data-add="${esc(n)}">+ ${esc(n)}</button>`).join('')+'<button type="button" class="chip" data-add="">+ Other topic</button>'};ideas();
+    root.addEventListener('click',e=>{const a=e.target.closest('[data-add]'),d=e.target.closest('[data-rm]');
+      if(a){const n=a.dataset.add;box.insertAdjacentHTML('beforeend',row(n));$(`[data-k=${n?'g':'n'}]`,rows().pop()).focus();ideas()}
+      if(d){d.closest('.srow2').remove();ideas()}});
+    $('#sc').addEventListener('submit',e=>{e.preventDefault();
+      const topics=[],seen=new Set();
+      for(const r of rows()){const n=val(r,'n'),g=val(r,'g'),o=val(r,'o');if(!g&&(!o||!n))continue;
+        if(!n){toast('Name each topic, or remove it');return}
+        if(!g||!(+o>0)||+g<0||+g>+o){toast(`Check the marks for ${n}`);return}
+        if(seen.has(n.toLowerCase())){toast(`${n} is listed twice`);return}
+        seen.add(n.toLowerCase());topics.push({name:n,got:+g,of:+o})}
+      let g=$('#sc-g').value.trim(),o=$('#sc-o').value.trim();
+      if(!g&&topics.length){g=topics.reduce((a,k)=>a+k.got,0);o=topics.reduce((a,k)=>a+k.of,0)}
+      if(g===''||!(+o>0)||+g<0||+g>+o){toast('Enter the marks you got and the marks available');return}
+      const data={title:$('#sc-n').value.trim()||'Test',date:$('#sc-d').value||dayKey(new Date()),got:+g,of:+o,topics};
+      if(x)Object.assign(state.scores.find(s=>s.id===x.id)||{},data);else state.scores.push({id:uid(),projectId:pid,taskId:t?t.id:null,at:Date.now(),...data});
+      save();refresh();openReadySheet(pid);toast(`${data.title}: ${pc(pct(data.got,data.of))}`);
+    });
+  });
+}
+const practiceLen=(s,T)=>T-s.pct>20?4:2;
+function addPractice(pid,name){
+  const p=proj(pid),s=topicStats(pid).find(x=>x.name===name);if(!p||!s||practiceFor(pid,name))return;
+  // aim to finish the day before the next paper; otherwise the day before the exam
+  const soon=addDays(new Date(),1),exam=parseDT(p.deadline),eve=d=>dayKey(addDays(d,-1))+'T22:30';
+  const next=state.tasks.filter(t=>t.projectId===pid&&!t.completed&&t.deadline&&isPaper(t)).map(t=>eve(parseDT(t.deadline))).filter(k=>parseDT(k)>soon).sort()[0];
+  const by=next||(exam?(parseDT(eve(exam))>soon?eve(exam):p.deadline):dayKey(addDays(new Date(),7))+'T22:30');
+  const miss=()=>examCheck(sched).filter(x=>x.over).map(x=>x.p),was=new Set(miss().map(x=>x.id));
+  const n=practiceLen(s,targetOf(p)),t={id:uid(),title:`Extra practice: ${name}`,topic:name,priority:'med',chunks:n,est:n,done:0,deadline:by,soft:true,context:'personal',study:true,projectId:pid,blockers:[],created:Date.now(),completed:false};
+  state.tasks.push(t);save();refresh();openReadySheet(pid);
+  const broke=miss().filter(x=>!was.has(x.id)),i=sched.info[t.id];
+  toast(broke.length?`Added, but ${broke.map(x=>x.name).join(' and ')} no longer fits before the exam`:i&&i.first?`Practice planned for ${relDay(i.first)} ${fmtT(i.first)}`:'Added, but there’s no room for it yet','Undo',()=>{state.tasks=state.tasks.filter(x=>x.id!==t.id);save();refresh();if($('#ready'))openReadySheet(pid)});
 }
 
 /* ================= routine view ================= */
@@ -2058,8 +2187,13 @@ document.addEventListener('click',e=>{
       else doCompleteProject(p);break}
     case 'complete-project-go':closeSheet();doCompleteProject(proj(id));break;
     case 'reopen-project':{const p=proj(id);reopenProject(p);save();refresh();toast(`Reopened “${p.name}”`);break}
+    case 'ready':openReadySheet(id);break;
+    case 'add-score':openScoreSheet(id,null,a.dataset.t?task(a.dataset.t):null);break;
+    case 'edit-score':{const x=state.scores.find(s=>s.id===id);if(x)openScoreSheet(x.projectId,x);break}
+    case 'del-score':{const x=state.scores.find(s=>s.id===id);if(!x)break;state.scores=state.scores.filter(s=>s!==x);save();refresh();openReadySheet(x.projectId);toast(`Deleted ${x.title}`,'Undo',()=>{state.scores.push(x);save();refresh();if($('#ready'))openReadySheet(x.projectId)});break}
+    case 'add-practice':addPractice(id,a.dataset.n);break;
     case 'edit-project':openProjectSheet(proj(id));break;
-    case 'del-project':{const p=proj(id);const ids=new Set(state.tasks.filter(t=>t.projectId===id).map(t=>t.id));state.tasks=state.tasks.filter(t=>!ids.has(t.id));state.tasks.forEach(t=>t.blockers=t.blockers.filter(b=>!ids.has(b)));state.projects=state.projects.filter(x=>x.id!==id);save();closeSheet();refresh();toast(`Deleted “${p.name}” and its steps`);break}
+    case 'del-project':{const p=proj(id);const ids=new Set(state.tasks.filter(t=>t.projectId===id).map(t=>t.id));state.tasks=state.tasks.filter(t=>!ids.has(t.id));state.tasks.forEach(t=>t.blockers=t.blockers.filter(b=>!ids.has(b)));state.projects=state.projects.filter(x=>x.id!==id);state.scores=state.scores.filter(x=>x.projectId!==id);save();closeSheet();refresh();toast(`Deleted “${p.name}” and its steps`);break}
     case 'add-step':{const steps=topo(state.tasks.filter(t=>t.projectId===id&&!t.completed));const last=steps[steps.length-1];const p=proj(id);openTaskSheet(null,{projectId:id,priority:last?last.priority:'high',deadline:p.deadline,blockers:last?[last.id]:[],study:last?last.study:false,context:last?last.context:'work'});break}
     case 'rest-day':{const S=state.settings,d=+a.dataset.d,on=!S.restDays.includes(d);if(on&&S.restDays.length>=6){toast('Keep at least one day for study');break}S.restDays=on?[...S.restDays,d]:S.restDays.filter(x=>x!==d);save();refresh({diff:true,diffMsg:on?`${DOWL[d]} is a rest day`:`${DOWL[d]} is back in use`});break}
     case 'peak':{const S=state.settings,k=a.dataset.k;S.peak=S.peak.includes(k)?S.peak.filter(x=>x!==k):[...S.peak,k];save();refresh();break}

@@ -108,6 +108,41 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     assert.match(await p.locator('#exam-check').textContent(),/won’t be finished in time/);
     await p.locator('#s-se').selectOption('21:00');
     assert.deepStrictEqual(await p.evaluate(()=>{const S=loadLocal().settings;return[S.restDays,S.studyEnd]}),[[0,6],'21:00'])});
+  // ---- exam readiness ----
+  const S=(id,date,got,topics=[],o={})=>({id,projectId:'P',taskId:null,title:id,date,got,of:100,at:1,topics:topics.map(([name,got,of])=>({name,got,of})),...o});
+  const exam=(tasks,scores=[],o)=>({...plan(tasks,o),scores});
+  const mark=T('m',1,{title:'Mark Practice Test 1; parts under 60% to the fix list',projectId:'P',study:true});
+  run('finishing a marking task asks for the score, and undo takes it back',exam([mark,T('pen',2,{title:'Pensions: rework notes',projectId:'P'})]),async p=>{
+    await p.evaluate(()=>completeWithUndo(task('m')));assert.equal(await p.locator('#sc-n').inputValue(),'Practice Test 1');
+    await p.locator('#toast button').click();assert.deepStrictEqual(await p.evaluate(()=>[sheetOpen(),task('m').completed]),[false,false]);
+    await p.evaluate(()=>{startTimer('m');finishSession(25)});assert.equal(await p.locator('#sc').count(),1);
+    await p.locator('[data-add="Pensions"]').click();await p.locator('[data-k=g]').fill('9');await p.locator('[data-k=o]').fill('20');
+    await p.locator('#sc button[type=submit]').click();
+    const s=await p.evaluate(()=>loadLocal().scores);assert.equal(s.length,1);assert.deepStrictEqual([s[0].taskId,s[0].got,s[0].of,s[0].topics],['m',9,20,[{name:'Pensions',got:9,of:20}]]);
+    assert.equal(await p.evaluate(()=>pendingScore('P')),null)});
+  run('ordinary tasks do not ask for a score',exam([T('a',1,{title:'Practice Test 1, timed',projectId:'P'}),T('b',1,{title:'Marketing plan for the test',projectId:'P'})]),async p=>{
+    await p.evaluate(()=>{completeWithUndo(task('a'));completeWithUndo(task('b'))});assert.equal(await p.evaluate(()=>sheetOpen()),false)});
+  run('impossible marks are refused',exam([T('a',1)]),async p=>{
+    await p.evaluate(()=>openScoreSheet('P'));const save=()=>p.locator('#sc button[type=submit]').click(),n=()=>p.evaluate(()=>state.scores.length);
+    await save();assert.equal(await n(),0);await p.locator('#sc-g').fill('120');await p.locator('#sc-o').fill('100');await save();assert.equal(await n(),0);
+    await p.locator('#sc-g').fill('0');await save();assert.equal(await n(),1)});
+  run('topics use the last two tests that covered them, weakest first',exam([T('a',1)],[S('1','2026-12-01',50,[['Tax',0,10],['Trusts',9,10]]),S('2','2026-12-08',55,[['tax',4,10]]),S('3','2026-12-15',60,[['Tax',8,20]])]),async p=>
+    assert.deepStrictEqual(await p.evaluate(()=>topicStats('P').map(t=>[t.name,Math.round(t.pct),t.n])),[['Tax',40,2],['Trusts',90,1]]));
+  run('extra practice lands before the next paper, once, and can be undone',exam([T('paper',2,{title:'Practice Test 2, timed',projectId:'P',deadline:'2027-01-09T22:30',startDate:'2027-01-09'})],[S('1','2026-12-31',50,[['Tax <b>',3,10],['Trusts',9,10]])]),async p=>{
+    await p.evaluate(()=>openReadySheet('P'));assert.equal(await p.locator('[data-act="add-practice"]').count(),1);await p.locator('[data-act="add-practice"]').click();
+    assert.deepStrictEqual(await p.evaluate(()=>{const t=state.tasks.find(t=>t.topic);return[t.title,t.chunks,t.deadline,sched.info[t.id].over]}),['Extra practice: Tax <b>',4,'2027-01-08T22:30',false]);
+    assert.equal(await p.locator('[data-act="add-practice"]').count(),0);
+    await p.locator('#toast button').click();assert.equal(await p.evaluate(()=>state.tasks.length),1);assert.equal(await p.locator('[data-act="add-practice"]').count(),1)});
+  run('you are warned when extra practice pushes work past the exam',exam([T('a',8,{projectId:'P',deadline:'2027-01-02T09:00'})],[S('1','2026-12-31',30,[['Tax',1,10]])],{exam:'2027-01-02T09:00'}),async p=>{
+    await p.evaluate(()=>openReadySheet('P'));await p.locator('[data-act="add-practice"]').click();assert.match(await p.locator('#toast span').textContent(),/no longer fits before the exam/)});
+  run('scores can be edited, deleted and restored, and go with their project',exam([T('a',1)],[S('1','2026-12-01',50),S('2','2026-12-08',70)]),async p=>{
+    await p.evaluate(()=>openReadySheet('P'));assert.equal(await p.locator('.trend .pt').count(),2);await p.locator('.trend .pt').first().hover();assert.match(await p.locator('.tip').textContent(),/^50%/);
+    await p.locator('[data-act="edit-score"]').first().click();await p.locator('#sc-g').fill('40');await p.locator('#sc button[type=submit]').click();
+    assert.match(await p.locator('#ready').textContent(),/20 points below your 60% target/);
+    await p.locator('[data-act="edit-score"]').first().click();await p.locator('[data-act="del-score"]').click();assert.equal(await p.evaluate(()=>state.scores.length),1);
+    await p.locator('#toast button').click();assert.equal(await p.evaluate(()=>state.scores.length),2);
+    await p.locator('#rd-t').selectOption('70');assert.equal(await p.evaluate(()=>loadLocal().projects[0].target),70);
+    await p.evaluate(()=>{const b=document.createElement('button');b.dataset.act='del-project';b.dataset.id='P';document.body.append(b);b.click()});assert.equal(await p.evaluate(()=>state.scores.length),0)});
   await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
