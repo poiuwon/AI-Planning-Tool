@@ -1672,6 +1672,77 @@ function addPractice(pid,name){
   toast(broke.length?`Added, but ${broke.map(x=>x.name).join(' and ')} no longer fits before the exam`:i&&i.first?`Practice planned for ${relDay(i.first)} ${fmtT(i.first)}`:'Added, but there’s no room for it yet','Undo',()=>{state.tasks=state.tasks.filter(x=>x.id!==t.id);save();refresh();if($('#ready'))openReadySheet(pid)});
 }
 
+/* ================= backup and restore ================= */
+const STATE_V=6; // newest plan format this page can read
+let downloads=null;
+async function initDownloads(){if(!window.claude||!window.claude.use)return;try{downloads=await within(claude.use('downloads'),10000)}catch(e){}}
+const backupText=()=>JSON.stringify({app:'focusline',savedAt:Date.now(),state});
+function markBackup(msg){state.lastBackup=Date.now();save({auto:true});if(ui.view==='routine')renderRoutine();toast(msg)}
+async function saveBackup(){
+  const n=new Date(),filename=`focusline-backup-${dayKey(n)}-${pad(n.getHours())}${pad(n.getMinutes())}.json`,data=backupText();
+  if(downloads){
+    try{await downloads.save({filename,data});markBackup('Backup file saved')}
+    catch(e){const c=e&&e.code;if(c==='declined')toast('Backup not saved');else if(c==='rate_limited')toast('A save is already open. Try again in a moment');else openCopySheet(data,'This view can’t save files, so copy your backup instead.')}
+    return;
+  }
+  if(window.claude&&window.claude.use){openCopySheet(data,'This view can’t save files, so copy your backup instead.');return}
+  const a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.href=u;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),10000);markBackup('Backup file saved');
+}
+async function copyBackup(){const data=backupText();try{await navigator.clipboard.writeText(data);markBackup('Backup copied. Paste it into a note or file to keep it')}catch(e){openCopySheet(data,'Select all of this text and copy it.')}}
+function openCopySheet(data,why){
+  openSheet(`${sheetHead('Copy your backup')}<div class="form"><p class="help">${why} Then paste it into a note or file to keep it.</p><textarea id="bk-out" readonly rows="8" class="mono" style="font-size:12px" aria-label="Backup text"></textarea><div class="sheet-f"><button class="btn" id="bk-sel">Select all</button><button class="btn primary" id="bk-copy">Copy</button></div></div>`,()=>{
+    const t=$('#bk-out');t.value=data;const sel=()=>{t.focus();t.select()};sel();$('#bk-sel').addEventListener('click',sel);
+    $('#bk-copy').addEventListener('click',async()=>{let ok=false;try{await navigator.clipboard.writeText(data);ok=true}catch(e){sel();try{ok=document.execCommand('copy')}catch(_){}}if(ok){closeSheet();markBackup('Backup copied')}else toast('Copying is blocked here. Select the text and copy it yourself')})});
+}
+/* Read a backup, or throw an Error whose message is fit to show. Nothing is changed. */
+const FREE_TEXT=new Set(['title','name','label','note','reason','topic','tag','gcalIgnore']);
+function readBackup(text){
+  const bad=m=>{throw new Error(m)};
+  let d;try{d=JSON.parse(String(text).trim())}catch(e){bad('That isn’t a complete Focusline backup. Check you copied all of it')}
+  const at=d&&d.app==='focusline'&&Number(d.savedAt)||null;
+  if(d&&d.app==='focusline')d=d.state;else if(d&&typeof d.json==='string'){try{d=JSON.parse(d.json)}catch(e){d=null}}
+  if(!d||typeof d!=='object'||!Array.isArray(d.tasks)||!Array.isArray(d.projects)||!d.settings||typeof d.settings!=='object')bad('That file isn’t a Focusline backup');
+  if((d.v||1)>STATE_V)bad('This backup is from a newer version of Focusline. Reload the page and try again');
+  // everything except free text goes into the page as it is, so it must be plain
+  const plain=(v,k)=>{if(typeof v==='string')return FREE_TEXT.has(k)||!/[<>"'`&]/.test(v);if(!v||typeof v!=='object')return true;
+    return Array.isArray(v)?v.every(x=>plain(x,k)):Object.entries(v).every(([n,x])=>!/[<>"'`&]/.test(n)&&plain(x,n))};
+  const damaged='This backup is damaged, so it wasn’t used';
+  if(!plain(d,'')||!d.projects.every(p=>p&&typeof p.id==='string'&&typeof p.name==='string'))bad(damaged);
+  if(!d.tasks.every(t=>t&&typeof t.id==='string'&&typeof t.title==='string'&&Number.isFinite(t.chunks)&&PRI[t.priority])||new Set(d.tasks.map(t=>t.id)).size!==d.tasks.length)bad(damaged);
+  if(seedLike(d))bad('This backup only has the starter plan in it, so there’s nothing to restore');
+  // prove it can be planned and shown before offering it
+  const real=state;let s;
+  try{s=migrate(JSON.parse(JSON.stringify(d)));s.timer=null;state=s;const sc=buildSchedule();if(sc.chunks.some(c=>!Number.isFinite(c.start)))throw 0}catch(e){bad(damaged)}finally{state=real}
+  return{state:s,at:at||s.updatedAt||null};
+}
+function planFacts(s){const o=s.tasks.filter(t=>!t.completed).length,n=(k,w)=>`${k} ${w}${k===1?'':'s'}`;return[n(o,'open task'),n(s.tasks.length-o,'completed task'),n(s.projects.filter(p=>!p.completed).length,'active project'),n((s.scores||[]).length,'test score')].join(' · ')}
+function replacePlan(next,msg){
+  if(state.timer&&state.timer.phase==='focus'){toast('Finish or stop your focus session first');return false}
+  const before=JSON.stringify(state),put=s=>{state=s;save();if(gcalRaw)gcal.events=parseGcal(gcalRaw);applyTheme();refresh()};
+  backupLocal('Before restoring a backup');
+  // this device already handled these, and knows of any later backup
+  next.inboxDone=[...new Set([...(next.inboxDone||[]),...(state.inboxDone||[])])].slice(-50);
+  next.lastBackup=Math.max(next.lastBackup||0,state.lastBackup||0)||undefined;next.timer=null;
+  put(next);toast(msg,'Undo',()=>{put(JSON.parse(before));toast('Your plan is back as it was')});return true;
+}
+function openRestoreSheet(){
+  let got=null;
+  openSheet(`${sheetHead('Restore from a backup')}<div class="form" id="bk">
+    <div class="field"><label for="bk-f">Choose a backup file</label><input type="file" id="bk-f" accept=".json,.txt,application/json,text/plain"></div>
+    <div class="field"><label for="bk-t">Or paste a copied backup</label><textarea id="bk-t" rows="4" class="mono" style="font-size:12px" placeholder="Paste the whole backup here" autocomplete="off" spellcheck="false"></textarea></div>
+    <div id="bk-p" class="prev" aria-live="polite"></div>
+    <div class="sheet-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn primary" id="bk-go" disabled>Replace my plan</button></div></div>`,()=>{
+    let turn=0;
+    const check=text=>{turn++;got=null;const box=$('#bk-p');$('#bk-go').disabled=true;if(!text.trim()){box.innerHTML='';return}
+      try{got=readBackup(text);box.innerHTML=checkRow('ok',`Backup${got.at?` from ${fmtDay(got.at)} ${new Date(got.at).getFullYear()}, ${fmtT(got.at)}`:''}`,planFacts(got.state))+checkRow('med','Your plan now, which this replaces',planFacts(state))+`<p class="help">This replaces your whole plan${store.ref?' on all your devices':''}. A copy of today’s plan is kept on this device, and you can undo it straight away.</p>`;$('#bk-go').disabled=false}
+      catch(e){box.innerHTML=checkRow('high','Can’t use this backup',esc(e.message))}};
+    $('#bk-t').addEventListener('input',e=>{$('#bk-f').value='';check(e.target.value)});
+    $('#bk-f').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;$('#bk-t').value='';const n=++turn;
+      let t='';try{if(f.size<2e7)t=await f.text()}catch(_){}if(n===turn&&$('#bk-p'))check(t||'unreadable')});
+    $('#bk-go').addEventListener('click',()=>{if(got&&replacePlan(got.state,'Plan restored from your backup'))closeSheet()});
+  });
+}
+
 /* ================= routine view ================= */
 function renderRoutine(){
   const S=state.settings,v=$('#v-routine');
@@ -1727,6 +1798,8 @@ function renderRoutine(){
     </div>
     <div class="card form">
       <h3>Sync and backups</h3>
+      <div class="btn-row"><button class="btn sm primary" data-act="backup-save">Save a backup file</button><button class="btn sm" data-act="backup-copy">Copy backup</button><button class="btn sm" data-act="backup-open">Restore from a backup</button></div>
+      <p class="help">${state.lastBackup?`Last backup ${relDay(state.lastBackup).replace(/^(Today|Yesterday)$/,x=>x.toLowerCase())}, ${fmtT(state.lastBackup)}.`:'You haven’t saved a backup yet.'} A backup holds everything in your planner, including task names and notes, so keep it somewhere private.</p>
       <p class="help">${store.ref?(store.live?'Live sync is on. Changes reach your other devices within seconds.':'Saved to your account.'):'Only saved in this browser. Open the page inside Claude to sync.'} This device keeps its last few versions in case a change from another device replaces something you needed.</p>
       ${getBackups().length?`<div class="rlist">${getBackups().map((b,i)=>({b,i})).reverse().map(({b,i})=>`<div class="rrow" style="grid-template-columns:1fr auto;cursor:default"><div><div class="tt">${fmtDay(b.at)}, ${fmtT(b.at)}</div><div class="sub">${b.open} open task${b.open===1?'':'s'} · ${esc(b.reason||'')}</div></div><button class="btn sm" data-act="restore-backup" data-i="${i}">Restore</button></div>`).join('')}</div>`:'<p class="help">No earlier versions saved on this device yet.</p>'}
     </div>
@@ -2153,7 +2226,10 @@ document.addEventListener('click',e=>{
     case 'del-routine-ask':{const r=state.routine.find(x=>x.id===id);openSheet(`${sheetHead('Delete every one?')}<div class="form"><p style="margin:0">This removes <b>${esc(r.label)}</b> from every ${r.days.length===7?'day':'week'}, not just one day.</p><div class="sheet-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn danger" data-act="del-routine" data-id="${id}">Delete every one</button></div></div>`);break}
     case 'open-routine':closeSheet();go('routine');break;
     case 'gcal-hide':{state.gcalHidden=[...(state.gcalHidden||[]),a.dataset.gid].slice(-300);if(gcalRaw)gcal.events=parseGcal(gcalRaw);save();closeSheet();refresh({animate:true,diff:true,diffMsg:'Removed from the plan for this one time'});break}
-    case 'restore-backup':{const b=getBackups()[+a.dataset.i];if(!b)break;backupLocal('Before restoring an older version');state=migrate(JSON.parse(b.json));save();applyTheme();refresh();toast(`Restored the version from ${fmtDay(b.at)}, ${fmtT(b.at)}. Your other devices update too`);break}
+    case 'restore-backup':{const b=getBackups()[+a.dataset.i];if(!b)break;try{replacePlan(readBackup(b.json).state,`Restored the version from ${fmtDay(b.at)}, ${fmtT(b.at)}`)}catch(e){toast(e.message)}break}
+    case 'backup-save':saveBackup();break;
+    case 'backup-copy':copyBackup();break;
+    case 'backup-open':openRestoreSheet();break;
     case 'chased':{const t=task(id);const tk=dayKey(new Date());t.hold.lastChased=tk;t.hold.chases=[...(t.hold.chases||[]),{date:tk}];save();refresh();if($('#sheet-wrap').classList.contains('open')&&$('#sheet .sheet-h h2').textContent==='Chase list')openChaseSheet();else{closeSheet();toast(`Still waiting · ${nextChaseTxt(t)}`)}break}
     case 'chase-skip':{const t=task(id);t.hold.skipDay=dayKey(new Date());save();refresh();openChaseSheet();break}
     case 'hold-task':{const t=task(id);if(state.timer&&state.timer.taskId===id&&state.timer.phase==='focus'){toast('Finish or stop the running session first');break}closeSheet();openHoldSheet(t);break}
@@ -2233,7 +2309,7 @@ if(state.timer&&state.timer.phase==='focus'&&!state.timer.pausedAt)holdWake();
 setInterval(tick,500);
 let lastMin=new Date().getMinutes();
 setInterval(()=>{if(pendingRemote&&!sheetOpen()&&!drag)applyRemote(pendingRemote);const m=new Date().getMinutes();if(m!==lastMin&&!drag&&!$('#sheet-wrap').classList.contains('open')){lastMin=m;refresh();checkLookback();checkChase()}},5000);
-initRemote();initAI();initGcal();
+initRemote();initAI();initGcal();initDownloads();
 setTimeout(promptIfBehind,3000);
 setTimeout(checkLookback,4000);
 setTimeout(checkChase,5000);

@@ -143,6 +143,34 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     await p.locator('#toast button').click();assert.equal(await p.evaluate(()=>state.scores.length),2);
     await p.locator('#rd-t').selectOption('70');assert.equal(await p.evaluate(()=>loadLocal().projects[0].target),70);
     await p.evaluate(()=>{const b=document.createElement('button');b.dataset.act='del-project';b.dataset.id='P';document.body.append(b);b.click()});assert.equal(await p.evaluate(()=>state.scores.length),0)});
+  // ---- backup and restore ----
+  const fs=require('fs');
+  const mine=()=>exam([T('a',3,{title:'Read <b>"chapter"</b> & notes',projectId:'P'}),T('z',1,{completed:true,created:5e7})],[S('1','2026-12-01',50)]);
+  const strip=()=>{const {updatedAt,lastBackup,inboxDone,plans,timer,...o}=state;return JSON.stringify(o)};
+  const paste=async(p,text)=>{await p.evaluate(()=>openRestoreSheet());await p.locator('#bk-t').fill(text)};
+  run('a saved backup file brings back everything, and can be undone',mine(),async p=>{
+    await p.evaluate(()=>go('routine'));const was=await p.evaluate(strip);
+    const [d]=await Promise.all([p.waitForEvent('download'),p.locator('[data-act="backup-save"]').click()]);assert.match(d.suggestedFilename(),/^focusline-backup-2027-01-01-0600\.json$/);
+    const buffer=fs.readFileSync(await d.path());assert.ok(await p.evaluate(()=>loadLocal().lastBackup)>0);
+    await p.evaluate(()=>{state.tasks=[];state.scores=[];state.settings.dailyCap=3;save();refresh()});const wiped=await p.evaluate(strip);
+    await p.locator('[data-act="backup-open"]').click();await p.locator('#bk-f').setInputFiles({name:'b.json',mimeType:'application/json',buffer});
+    await p.locator('#bk-go:not([disabled])').click();assert.equal(await p.evaluate(strip),was);assert.equal(await p.evaluate(()=>loadLocal().tasks.length),2);
+    await p.locator('#toast button').click();assert.equal(await p.evaluate(strip),wiped)});
+  run('checking a backup changes nothing; raw and older plans are accepted',mine(),async p=>{
+    const same=await p.evaluate(()=>{const a=JSON.stringify(state),old={...JSON.parse(a),v:5};const x=readBackup(JSON.stringify(old)),y=readBackup(JSON.stringify({json:a,at:1}));return a===JSON.stringify(state)&&x.state.v===6&&y.state.tasks.length===2});assert.ok(same)});
+  run('broken, foreign, newer and unsafe backups are refused',mine(),async p=>{
+    const full=await p.evaluate(()=>backupText()),mod=f=>{const d=JSON.parse(full);f(d.state);return JSON.stringify(d)};
+    for(const [text,re] of [[full.slice(0,-40),/complete/],['{"a":1}',/isn’t a Focusline backup/],['null',/isn’t a Focusline/],[mod(s=>s.v=99),/newer version/],[mod(s=>s.tasks[0].id='x" onclick="hack()'),/damaged/],[mod(s=>s.projects[0].color='red"><img src=x>'),/damaged/],[mod(s=>s.tasks[0].chunks='lots'),/damaged/],[mod(s=>s.tasks[1].id='a'),/damaged/],[mod(s=>s.tasks[0].deadline=5),/damaged/]]){
+      await paste(p,text);assert.match(await p.locator('#bk-p').textContent(),re);assert.equal(await p.locator('#bk-go').isDisabled(),true)}
+    assert.equal(await p.evaluate(()=>state.tasks.length),2)});
+  run('a restore waits for a running session',mine(),async p=>{
+    const full=await p.evaluate(()=>backupText());await p.evaluate(()=>startTimer('a'));await paste(p,full);await p.locator('#bk-go').click();
+    assert.match(await p.locator('#toast span').textContent(),/Finish or stop/);assert.ok(await p.evaluate(()=>!!state.timer))});
+  run('inside Claude the file goes through its save prompt; no is respected',mine(),async p=>{
+    await p.evaluate(()=>{window.sent=[];downloads={save:async r=>{sent.push(r);if(window.no)throw{code:window.no}}};go('routine')});
+    await p.evaluate(()=>{window.no='declined';return saveBackup()});assert.equal(await p.evaluate(()=>state.lastBackup),undefined);
+    await p.evaluate(()=>{window.no='unavailable';return saveBackup()});assert.equal(await p.evaluate(()=>readBackup($('#bk-out').value).state.tasks.length),2);
+    await p.evaluate(()=>{closeSheet();window.no='';return saveBackup()});assert.ok(await p.evaluate(()=>state.lastBackup>0&&readBackup(sent[2].data).state.tasks.length===2))});
   await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
