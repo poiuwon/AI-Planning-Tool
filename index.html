@@ -114,9 +114,10 @@ main{padding:18px max(16px,env(safe-area-inset-right)) 110px max(16px,env(safe-a
 .cal-scroll{flex:1;overflow:auto;position:relative;overscroll-behavior:contain}
 .cal-head,.cal-grid{display:grid;grid-template-columns:52px repeat(var(--n),minmax(0,1fr))}
 .cal-head{position:sticky;top:0;z-index:8;background:var(--panel);border-bottom:1px solid var(--line)}
-.dh{padding:8px;border-left:1px solid var(--line);display:flex;align-items:baseline;gap:6px;min-width:0}
+.dh{padding:8px;border-left:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;min-width:0}
 .dh b{font:700 15px var(--f-display);letter-spacing:.03em}
 .dh span{font-size:13px;color:var(--muted);white-space:nowrap}
+.dh .ad{flex:0 0 100%;min-width:0;min-height:26px;padding:3px 8px;border-radius:7px;font-size:12px;font-weight:600;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .dh.today b{color:var(--accent)}
 .dh em{font-style:normal;font-size:11px;font-weight:700;color:var(--on-accent);background:var(--accent);padding:1px 7px;border-radius:999px;margin-left:auto}
 .gutter{position:relative}
@@ -439,7 +440,7 @@ function baseHabits(){
     {id:uid(),label:'Gym',perWeek:4,dur:90,days:[1,2,3,4,5,6,0],windows:['05:00-07:15','20:30-22:30','07:30-13:30']}
   ];
 }
-const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true,together:true,studyEnd:'',restDays:[]};
+const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',gcalAllDay:'busy',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true,together:true,studyEnd:'',restDays:[]};
 function seed(){
   const tasks=myTasks();const j=tasks.find(t=>t.study);const af=af4Project(j.id);
   return {v:6,pristine:true,updatedAt:0,settings:{...DEFAULT_SETTINGS},routine:baseRoutine(),events:[],projects:[af.project],tasks:[...tasks,...af.tasks],
@@ -606,15 +607,24 @@ async function initAI(){
 
 /* ================= Google Calendar ================= */
 const GC='Google Calendar';
-const gcal={status:'off',events:[],storedAt:null,mcp:null,parts:[]};
+const gcal={status:'off',events:[],storedAt:null,mcp:null,parts:[],freeDays:[]};
 const localISO=d=>dayKey(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())+':00';
 const GC_DENY=['needs_reauth','server_not_connected','blocked_by_policy','approval_required','not_in_manifest','not_granted','selection_required','capability_disabled','capability_removed','consent_required'];
 function parseGcal(p){
-  if(!state.settings.gcal)return[];
+  gcal.freeDays=[];if(!state.settings.gcal)return[];
   const list=p&&Array.isArray(p.events)?p.events:[];
   const ignore=state.settings.gcalIgnore.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
-  const out=[];
+  const out=[],free=new Set(),mode=state.settings.gcalAllDay,oldest=addDays(startOfDay(new Date()),-31);
   for(const e of list){
+    const day=x=>x&&/^\d{4}-\d\d-\d\d/.test(x.date||'')?parseKey(x.date.slice(0,10)):null,from=e&&!(e.start&&e.start.dateTime)&&day(e.start);
+    if(from){
+      if(mode==='off'||e.status==='cancelled'||e.eventType==='WORKING_LOCATION'||e.eventType==='BIRTHDAY')continue;
+      const label=e.summary||'Busy',end=day(e.end),until=end&&end>from?end:addDays(from,1),hidden=new Set(state.gcalHidden||[]); // the end date is the day after the last one
+      if(ignore.includes(label.trim().toLowerCase()))continue;
+      if(mode!=='all'&&e.transparency==='transparent'){if(until>startOfDay(new Date()))free.add(label);continue}
+      for(let d=from<oldest?oldest:from,n=0;d<until&&n<200;d=addDays(d,1),n++){const id=(e.id||label)+'@'+dayKey(d);if(!hidden.has(id))out.push({id,label,date:dayKey(d),s:0,e:1440,all:true})}
+      continue;
+    }
     if(!e||e.status==='cancelled'||!e.start||!e.start.dateTime||!e.end||!e.end.dateTime)continue;
     if(e.transparency==='transparent'||e.eventType==='WORKING_LOCATION')continue;
     const label=e.summary||'Busy';
@@ -628,6 +638,7 @@ function parseGcal(p){
       a=segEnd;
     }
   }
+  gcal.freeDays=[...free];
   return out;
 }
 let gcalRaw=null;
@@ -687,7 +698,7 @@ function gcalReach(){
 function gcalStatusText(){
   const s=gcal.status;
   if(!state.settings.gcal)return'Off';
-  if(s==='ok'){const g=gcalReach(),n=`${gcal.events.length} event${gcal.events.length===1?'':'s'}`;
+  if(s==='ok'){const g=gcalReach(),c=new Set(gcal.events.map(e=>e.id.slice(0,e.id.lastIndexOf('@')))).size,n=`${c} event${c===1?'':'s'}`;
     if(g.failed)return g.to<startOfDay(new Date())?'Connected, but some events couldn’t be read. It will try again later.':`Connected · ${n} · only read as far as ${fmtDay(g.to)}. It will try the rest again later.`;
     return`Connected · ${n} ${g.all?'in the next 4 months':'so far, checking further ahead…'} · updated ${fmtT(gcal.storedAt)}`}
   if(s==='loading')return'Checking your calendar…';
@@ -1128,7 +1139,7 @@ function renderCal(opts={}){
   const now=new Date(),nowMin=minsOf(now),tk=dayKey(now),T=state.timer;
   for(let i=0;i<n;i++){
     const d=addDays(start,i),key=dayKey(d),dow=d.getDay(),we=dow===0||dow===6,isToday=key===tk;
-    head+=`<div class="dh ${isToday?'today':''}"><b>${DOW[dow]}</b><span>${d.getDate()} ${MON[d.getMonth()]}</span>${isToday&&n<7?'<em>Today</em>':''}</div>`;
+    head+=`<div class="dh ${isToday?'today':''}"><b>${DOW[dow]}</b><span>${d.getDate()} ${MON[d.getMonth()]}</span>${isToday&&n<7?'<em>Today</em>':''}${gcalFor(key).filter(g=>g.all).map(g=>`<button class="gc ad" data-gid="${esc(g.id)}" title="${esc(g.label)}, all day, from Google Calendar">${esc(g.label)}</button>`).join('')}</div>`;
     let col=`<div class="col ${isToday?'todaycol':''}" data-key="${key}">`;
     const wake=toMin(we?S.wakeWe:S.wakeWd),sleep=toMin(we?S.sleepWe:S.sleepWd)||1440;
     if(wake>B.start)col+=`<div class="off" style="top:0;height:${(wake-B.start)*PPM}px"></div>`;
@@ -1139,7 +1150,8 @@ function renderCal(opts={}){
       else items.push({s:r.s,e:r.e,type:'rb',r});
     });
     state.events.filter(e=>e.date===key).forEach(ev=>items.push({s:toMin(ev.start),e:toMin(ev.end)||1440,type:'ev',ev}));
-    gcalFor(key).forEach(g=>items.push({s:g.s,e:g.e,type:'gc',g}));
+    if(gcalFor(key).some(g=>g.all))col+='<div class="off" style="top:0;height:100%"></div>';
+    gcalFor(key).filter(g=>!g.all).forEach(g=>items.push({s:g.s,e:g.e,type:'gc',g}));
     sched.habits.filter(h=>h.key===key).forEach(h=>items.push({s:h.s,e:h.e,type:'hb',h}));
     (sched.chases||[]).filter(c=>c.key===key).forEach(c=>items.push({s:c.s,e:c.s+15,type:'cs',c}));
     state.habitLog.filter(l=>l.date===key&&l.status==='done'&&l.s!=null).forEach(l=>{const hb=state.habits.find(x=>x.id===l.hid);items.push({s:l.s,e:l.e,type:'hbd',l,label:hb?hb.label:'Habit'})});
@@ -1832,9 +1844,12 @@ function renderRoutine(){
     </div>
     <div class="card form">
       <h3>Google Calendar</h3>
-      <label class="toggle"><input type="checkbox" data-set="gcal" ${S.gcal?'checked':''}><span><b>Block time for my calendar events</b><br><span class="help">Calls and meetings in the next 4 months are treated as busy. All-day events and ones marked “Free” aren’t. Read only: nothing is written to your calendar.</span></span></label>
+      <label class="toggle"><input type="checkbox" data-set="gcal" ${S.gcal?'checked':''}><span><b>Block time for my calendar events</b><br><span class="help">Calls and meetings in the next 4 months are treated as busy. Ones marked “Free” aren’t. Read only: nothing is written to your calendar.</span></span></label>
       <div class="alert ${gOk?'info':'wait'}" style="font-size:14px"><span>${gOk?'●':'○'}</span><div>${esc(gcalStatusText())}</div></div>
       ${S.gcal&&(gNeed||gcal.status==='upstream_error'||gcal.status==='server_unavailable')?'<button class="btn primary" data-act="gcal-connect" style="align-self:flex-start">Connect Google Calendar</button>':''}
+      <div class="field"><label for="s-ga">All-day events</label><select id="s-ga" data-set="gcalAllDay">${[['busy','Block the day if marked “Busy”'],['all','Block the day, even if “Free”'],['off','Ignore them']].map(([k,l])=>`<option value="${k}" ${S.gcalAllDay===k?'selected':''}>${l}</option>`).join('')}</select>
+        <p class="help">Google marks new all-day events as “Free” unless you change it. Nothing is planned on a blocked day: no work, study, gym or runs. Birthdays never count.</p>
+        ${gcal.freeDays.length?`<p class="help" id="gc-free">Not blocking, because ${gcal.freeDays.length===1?'it’s':'they’re'} marked “Free”: <b>${gcal.freeDays.slice(0,4).map(esc).join(', ')}</b>${gcal.freeDays.length>4?` and ${gcal.freeDays.length-4} more`:''}.</p>`:''}</div>
       <div class="field"><label for="s-gi">Ignore events with these exact names</label><input id="s-gi" data-set="gcalIgnore" value="${esc(S.gcalIgnore)}" placeholder="e.g. Lunch, Drive to work, Drive Home"><p class="help">Separate with commas. Useful when an event is already in your routine.</p></div>
     </div>
     <div class="card form">
@@ -2059,7 +2074,7 @@ function openEventSheet(ev){
   });
 }
 function openGcalSheet(g){
-  openSheet(`${sheetHead('From Google Calendar')}<div class="form"><div class="now-title" style="margin-top:0">${esc(g.label)}</div><div class="now-meta">${fmtDay(parseKey(g.date))} · <span class="mono">${minStr(g.s)}–${minStr(g.e)}</span></div><p class="help">Edit it in Google Calendar and it updates here within about 10 minutes. To stop it blocking time, ignore events with this name.</p><div class="form" style="gap:10px"><button class="btn primary" data-act="gcal-hide" data-gid="${esc(g.id)}">Remove just this one from the plan</button><button class="btn" data-act="gcal-ignore" data-label="${esc(g.label)}">Ignore every “${esc(g.label)}” event</button><button class="btn ghost sm" data-act="close">Keep it</button></div><p class="help">This only changes Focusline. Your Google Calendar stays as it is.</p></div>`);
+  openSheet(`${sheetHead('From Google Calendar')}<div class="form"><div class="now-title" style="margin-top:0">${esc(g.label)}</div><div class="now-meta">${fmtDay(parseKey(g.date))} · <span class="mono">${g.all?'All day':`${minStr(g.s)}–${minStr(g.e)}`}</span></div><p class="help">Edit it in Google Calendar and it updates here within about 10 minutes. To stop it blocking time, ignore events with this name.</p><div class="form" style="gap:10px"><button class="btn primary" data-act="gcal-hide" data-gid="${esc(g.id)}">${g.all?'Remove just this day from the plan':'Remove just this one from the plan'}</button><button class="btn" data-act="gcal-ignore" data-label="${esc(g.label)}">Ignore every “${esc(g.label)}” event</button><button class="btn ghost sm" data-act="close">Keep it</button></div><p class="help">This only changes Focusline. Your Google Calendar stays as it is.</p></div>`);
 }
 function openChunkSheet(cid){
   const c=sched.chunks.find(x=>x.cid===cid);if(!c)return;const t=task(c.taskId),p=t.projectId?proj(t.projectId):null,dl=parseDT(t.deadline);
@@ -2345,7 +2360,7 @@ document.addEventListener('change',e=>{
   const el=e.target.closest('[data-set]');if(!el)return;
   const S=state.settings,k=el.dataset.set;
   if(el.type==='checkbox')S[k]=el.checked;else if(el.dataset.num)S[k]=Number(el.value);else S[k]=el.value;
-  if(k==='gcalIgnore'&&gcalRaw)gcal.events=parseGcal(gcalRaw);
+  if((k==='gcalIgnore'||k==='gcalAllDay')&&gcalRaw)gcal.events=parseGcal(gcalRaw);
   if(k==='gcal'){if(S.gcal&&!gcal.mcp)initGcal();gcal.events=S.gcal&&gcalRaw?parseGcal(gcalRaw):[];}
   save();refresh({diff:true,diffMsg:'Saved'});
 });

@@ -194,7 +194,7 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
   const cal=(p,data)=>p.evaluate(async data=>{
     window.calls=[];window.watches=[];window.data=data;
     const read=i=>{const v=window.data[i.startTime.slice(0,10)]||[[]];if(typeof v==='string')throw{code:v};const n=+(i.pageToken||0);
-      return{payload:{events:v[n].map(([id,a,b])=>({id,summary:id,start:{dateTime:a},end:{dateTime:b}})),...(v[n+1]?{nextPageToken:String(n+1)}:{})}}};
+      return{payload:{events:v[n].map(([id,a,b,o])=>({id,summary:id,...(a.length===10?{start:{date:a},end:{date:b}}:{start:{dateTime:a},end:{dateTime:b}}),...o})),...(v[n+1]?{nextPageToken:String(n+1)}:{})}}};
     window.claude={use:async()=>({watchTool:(s,t,i,h)=>{const go=()=>{let r;try{r=read(i)}catch(e){h({type:'error',error:e});return}h({type:'data',result:r})};watches.push(go);setTimeout(go,0)},
       callTool:async(s,t,i)=>{calls.push(i);if(window.pageFail)throw{code:'upstream_error'};return read(i)}})};
     await initGcal()},data);
@@ -224,6 +224,23 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
   run('turning calendar blocking off sticks, and on brings events straight back',gc(),async p=>{
     await cal(p,{[D1]:[[['a','2027-01-05T09:00:00Z','2027-01-05T10:00:00Z']]]});await settle(p);await p.evaluate(()=>go('routine'));const box=p.locator('[data-set="gcal"]'),n=()=>p.evaluate(()=>gcal.events.length);
     await box.uncheck();await p.evaluate(()=>watches.forEach(w=>w()));await settle(p);assert.equal(await n(),0);await box.check();assert.equal(await n(),1)});
+  const trip=[['Trip','2027-01-30','2027-02-02']];
+  run('a busy all-day event keeps every day of it free, across stretches',{...gc(),tasks:[T('a',2,{startDate:'2027-01-30',deadline:'2027-02-10T22:00'}),T('w',1,{startDate:'2027-01-30',deadline:'2027-02-10T17:00',context:'work'})],routine:[{id:'w',label:'Work',kind:'work',days:[1,2,3],start:'09:00',end:'17:00'}]},async(p,ch)=>{
+    assert.equal((await ch('a'))[0].slice(0,10),'2027-01-30');assert.equal((await ch('w'))[0].slice(0,10),'2027-02-01');
+    await cal(p,{[D1]:[trip],[D2]:[trip]});await settle(p);
+    assert.deepStrictEqual(await p.evaluate(()=>gcal.events.map(e=>[e.date,e.all])),[['2027-01-30',true],['2027-01-31',true],['2027-02-01',true]]);
+    assert.equal((await ch('a'))[0].slice(0,10),'2027-02-02');assert.equal((await ch('w'))[0].slice(0,10),'2027-02-02');assert.match(await p.evaluate(()=>gcalStatusText()),/· 1 event in/)});
+  run('all-day events marked Free are named, and block only if you ask',gc(),async p=>{
+    await cal(p,{[D1]:[[['Exam <b>','2027-01-08','2027-01-09',{transparency:'transparent'}],['Mum','2027-01-09','2027-01-10',{eventType:'BIRTHDAY'}],['Leave','2027-01-11','2027-01-12']]]});await settle(p);
+    const days=()=>p.evaluate(()=>gcal.events.map(e=>e.date));assert.deepStrictEqual(await days(),['2027-01-11']);
+    await p.evaluate(()=>go('routine'));assert.match(await p.locator('#gc-free').textContent(),/marked “Free”: Exam <b>\./);
+    await p.locator('#s-ga').selectOption('all');assert.deepStrictEqual(await days(),['2027-01-08','2027-01-11']);assert.equal(await p.locator('#gc-free').count(),0);
+    await p.locator('#s-ga').selectOption('off');assert.deepStrictEqual(await days(),[])});
+  run('an all-day event sits in the day heading and one day can be removed',gc(),async p=>{
+    await cal(p,{[D1]:[[['Away','2026-12-01','2027-01-03'],['Call','2027-01-01T10:00:00Z','2027-01-01T11:00:00Z']]]});await settle(p);
+    assert.equal(await p.locator('.dh .ad').count(),6);assert.equal(await p.locator('.col .gc').count(),1);
+    await p.locator('.dh.today .ad').click();assert.match(await p.locator('#sheet').textContent(),/All day/);await p.locator('[data-act="gcal-hide"]').click();
+    assert.equal(await p.locator('.dh.today .ad').count(),0);assert.equal(await p.locator('.dh .ad').count(),5)});
   await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
