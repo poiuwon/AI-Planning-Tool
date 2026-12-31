@@ -148,6 +148,9 @@ main{padding:18px max(16px,env(safe-area-inset-right)) 110px max(16px,env(safe-a
 .now-title .ptag{font-size:13px;line-height:20px;vertical-align:2px}
 .chunk .dotp{width:8px;height:8px;border-radius:50%;background:var(--pj,transparent);flex:none;display:inline-block;margin-right:5px;vertical-align:middle}
 .chunk.late{border-style:dashed;border-color:var(--high);border-left:4px solid var(--high)}
+.chunk.block:not(.row) .t{white-space:normal;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
+.digits.long{font-size:19px}
+.tnote{font-size:13px;color:var(--muted);margin-top:4px;font-style:italic}
 .chunk.pinned{box-shadow:inset 0 0 0 1px var(--accent)}
 .run{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 24%,transparent),color-mix(in srgb,var(--accent) 10%,transparent));border:1px solid var(--accent);box-shadow:0 0 22px color-mix(in srgb,var(--accent) 35%,transparent);z-index:4}
 .logged{background:color-mix(in srgb,var(--ok) 8%,transparent);border:1px solid color-mix(in srgb,var(--ok) 30%,transparent);border-left:4px solid var(--ok);opacity:.85}
@@ -417,11 +420,14 @@ function baseHabits(){
 const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true};
 function seed(){
   const tasks=myTasks();const j=tasks.find(t=>t.study);const af=af4Project(j.id);
-  return {v:5,pristine:true,updatedAt:0,settings:{...DEFAULT_SETTINGS},routine:baseRoutine(),events:[],projects:[af.project],tasks:[...tasks,...af.tasks],
+  return {v:6,pristine:true,updatedAt:0,settings:{...DEFAULT_SETTINGS},routine:baseRoutine(),events:[],projects:[af.project],tasks:[...tasks,...af.tasks],
     habits:baseHabits(),habitLog:[],pins:[],skips:[],gcalHidden:[],timer:null,log:[],plans:{},reviewed:{},estLog:[],history:[]};
 }
 let state;
 const LS='focusline.v1';
+/* A block task is one unbroken sitting: its sessions are placed back to back with no breaks (30 minutes each). */
+const BLOCK_RE=/\bunbroken\b|\b(do not|don[’']t) split\b|\bin one go\b/i;
+function inferBlock(t){if(t.block==null&&!t.completed&&BLOCK_RE.test((t.title||'')+' '+(t.note||'')))t.block=true}
 function migrate(s){
   s.settings={...DEFAULT_SETTINGS,...(s.settings||{})};
   for(const key of ['routine','events','projects','tasks','log','habits','habitLog','pins','estLog','history','skips','gcalHidden']) if(!Array.isArray(s[key])) s[key]=[];
@@ -450,6 +456,7 @@ function migrate(s){
     }
     s.v=5;
   }
+  if(s.v<6){s.tasks.forEach(inferBlock);s.v=6}
   s.updatedAt=s.updatedAt||0;
   return s;
 }
@@ -522,7 +529,7 @@ function applyInbox(d){
   if(!d||!d.id||(state.inboxDone||[]).includes(d.id))return false;
   const o=d.ops||{};
   (o.addProjects||[]).forEach(p=>{if(!proj(p.id))state.projects.push(p)});
-  (o.addTasks||[]).forEach(t=>{if(!task(t.id))state.tasks.push(t)});
+  (o.addTasks||[]).forEach(t=>{if(!task(t.id)){inferBlock(t);state.tasks.push(t)}});
   (o.updateTasks||[]).forEach(u=>{const t=task(u.id);if(t)Object.assign(t,u)});
   (o.removeTasks||[]).forEach(id=>{state.tasks=state.tasks.filter(t=>t.id!==id);state.tasks.forEach(t=>t.blockers=(t.blockers||[]).filter(b=>b!==id))});
   (o.addEvents||[]).forEach(e=>{if(!state.events.some(x=>x.id===e.id))state.events.push(e)});
@@ -694,9 +701,14 @@ function placeHabits(today,horizon){
 
 /* ================= scheduler ================= */
 const elapsedOf=T=>Math.max(0,(T.pausedAt||Date.now())-T.startedAt-(T.pausedAcc||0));
-const focusLeft=T=>state.settings.focus*6e4-elapsedOf(T);
+const UNIT=30;
+const unitsLeft=t=>Math.max(0,Math.ceil(t.chunks-t.done-1e-6));
+const blockMins=t=>Math.max(1,unitsLeft(t))*UNIT;
+const sessMins=t=>t&&t.block?blockMins(t):state.settings.focus;
+const timerMins=T=>T.len||state.settings.focus;
+const focusLeft=T=>timerMins(T)*6e4-elapsedOf(T);
 function buildSchedule(){
-  const S=state.settings,now=Date.now(),T=state.timer,F=S.focus*6e4,UNIT=30;
+  const S=state.settings,now=Date.now(),T=state.timer,F=S.focus*6e4;
   let reserve=now;
   if(T){if(T.phase==='focus')reserve=now+Math.max(0,focusLeft(T))+S.brk*6e4;else reserve=Math.max(now,T.endsAt)}
   const active=state.tasks.filter(t=>!t.completed&&!t.hold);
@@ -707,15 +719,16 @@ function buildSchedule(){
   const chases=placeChases();
   const byId=Object.fromEntries(state.tasks.map(t=>[t.id,t]));
   const runningId=T&&T.phase==='focus'?T.taskId:null;
-  const rem=t=>Math.max(0,Math.ceil(t.chunks-t.done-(runningId===t.id?1:0)-1e-6));
+  const rem=t=>runningId===t.id?(t.block?0:Math.max(0,Math.ceil(t.chunks-t.done-1-1e-6))):unitsLeft(t);
+  const span=t=>t.block?rem(t):1;
   // pins
   const pinCount={},pinBlocks={},pinned=[];
   for(const p of state.pins){
     const t=byId[p.taskId];if(!t||t.completed||t.hold)continue;
     if((pinCount[t.id]||0)>=rem(t))continue;
     const st=at(p.date,p.s).getTime();if(st+F<=now)continue;
-    pinCount[t.id]=(pinCount[t.id]||0)+1;
-    (pinBlocks[p.date]=pinBlocks[p.date]||[]).push({s:p.s,e:p.s+UNIT,kind:'busy'});
+    pinCount[t.id]=(pinCount[t.id]||0)+span(t);
+    (pinBlocks[p.date]=pinBlocks[p.date]||[]).push({s:p.s,e:p.s+span(t)*UNIT,kind:'busy'});
     pinned.push({p,t,start:st});
   }
   const units=[],days=[];
@@ -733,7 +746,8 @@ function buildSchedule(){
       }
       if(kind==='busy')continue;
       const t=at(key,s).getTime();if(t<reserve)continue;
-      arr.push({key,day:i,s,e:m+UNIT,t,kind,peak:S.peak.some(p=>PEAKS[p]&&s>=PEAKS[p].w[0]&&s<PEAKS[p].w[1]),fill:null});
+      arr.push({key,day:i,s,e:m+UNIT,t,kind,peak:S.peak.some(p=>PEAKS[p]&&s>=PEAKS[p].w[0]&&s<PEAKS[p].w[1]),fill:null,
+        solid:s+UNIT<=sleep&&!blocks.some(b=>b.kind!=='work'&&b.s<s+UNIT&&b.e>s)&&(kind==='work'?blocks.some(b=>b.kind==='work'&&b.s<=s&&b.e>=s+UNIT):!blocks.some(b=>b.kind==='work'&&b.s<s+UNIT&&b.e>s))});
     }
     arr.forEach((u,j)=>{u.prev=arr[j-1]&&arr[j-1].e===u.s?arr[j-1]:null;u.next=arr[j+1]&&arr[j+1].s===u.e?arr[j+1]:null});
     days.push({key,count:{personal:0,work:0}});units.push(...arr);
@@ -742,6 +756,8 @@ function buildSchedule(){
   const dlv=t=>{const d=parseDT(t.deadline);return d?d.getTime():Infinity};
   const rank=t=>{let r=PRI[t.priority]?.r??1;if(S.urgentFirst&&dlv(t)-now<48*36e5)r-=3;return r};
   active.sort((a,b)=>rank(a)-rank(b)||dlv(a)-dlv(b)||a.created-b.created);
+  // the run of n free slots starting at u, or null if anything interrupts it
+  const runFrom=(u,n,ctx)=>{const out=[];for(let x=u;out.length<n;x=x.next){if(!x||x.fill||x.kind!==ctx||!x.solid)return null;out.push(x)}return out};
   const info={},raw=[],visiting=new Set();
   function place(t){
     if(info[t.id])return info[t.id];
@@ -756,13 +772,31 @@ function buildSchedule(){
     }
     const dl=dlv(t);
     const myPins=pinned.filter(x=>x.t.id===t.id);
-    const need=rem(t)-myPins.length;
+    const need=t.block&&myPins.length?0:rem(t)-myPins.length;
     const res={first:null,lastEnd:reserve,late:false,over:false,unplaced:0,waitingOn};
-    myPins.forEach(x=>raw.push({taskId:t.id,key:x.p.date,s:x.p.s,start:x.start,end:x.start+F,pin:x.p,late:x.start+F>dl&&!t.soft,over:x.start+F>dl}));
+    myPins.forEach(x=>{const n=span(t),end=x.start+(t.block?n*UNIT*6e4:F);raw.push({taskId:t.id,key:x.p.date,s:x.p.s,n,len:(end-x.start)/6e4,start:x.start,end,pin:x.p,late:end>dl&&!t.soft,over:end>dl})});
     if(earliest===Infinity){res.unplaced=need;}
     else{
       const pen=PRI[t.priority]?.pen??60,ctx=t.context==='work'?'work':'free',ck=t.context==='work'?'work':'personal',cap=(t.context==='work'||t.nocap)?99:S.dailyCap;
       let min=earliest;
+      if(t.block&&need){
+        let best=null,bc=Infinity;
+        for(const u of units){
+          if(u.t<min)continue;
+          const base=(u.t-now)/6e4;if(base>bc)break;
+          const cnt=days[u.day].count[ck];if(cnt&&cnt+need>cap)continue; // a block bigger than the daily cap gets a day to itself
+          const run=runFrom(u,need,ctx);if(!run)continue;
+          let c=base+run.reduce((a,x)=>a+(x.peak?(t.priority==='low'?20:0):pen),0)/need;
+          if(u.t+need*UNIT*6e4>dl&&!t.soft)c+=1e7;
+          if(c<bc){bc=c;best=run}
+        }
+        if(!best)res.unplaced=need;
+        else{
+          best.forEach(u=>u.fill=t.id);if(!t.nocap)days[best[0].day].count[ck]+=need;
+          const u=best[0],end=u.t+need*UNIT*6e4;
+          raw.push({taskId:t.id,key:u.key,s:u.s,n:need,len:need*UNIT,start:u.t,end,late:end>dl&&!t.soft,over:end>dl});
+        }
+      } else
       for(let k=0;k<need;k++){
         let best=null,bc=Infinity;
         for(const u of units){
@@ -777,12 +811,12 @@ function buildSchedule(){
         }
         if(!best){res.unplaced=need-k;break}
         best.fill=t.id;if(!t.nocap)days[best.day].count[ck]++;
-        raw.push({taskId:t.id,key:best.key,s:best.s,start:best.t,end:best.t+F,late:best.t+F>dl&&!t.soft,over:best.t+F>dl});
+        raw.push({taskId:t.id,key:best.key,s:best.s,n:1,len:S.focus,start:best.t,end:best.t+F,late:best.t+F>dl&&!t.soft,over:best.t+F>dl});
         min=best.t+UNIT*6e4;
       }
     }
     const mine=raw.filter(c=>c.taskId===t.id);
-    if(mine.length){res.first=Math.min(...mine.map(c=>c.start));res.lastEnd=Math.max(reserve,...mine.map(c=>c.start+UNIT*6e4));res.late=mine.some(c=>c.late);res.over=mine.some(c=>c.over)}
+    if(mine.length){res.first=Math.min(...mine.map(c=>c.start));res.lastEnd=Math.max(reserve,...mine.map(c=>c.start+c.n*UNIT*6e4));res.late=mine.some(c=>c.late);res.over=mine.some(c=>c.over)}
     if(res.unplaced)res.lastEnd=Infinity;
     visiting.delete(t.id);info[t.id]=res;return res;
   }
@@ -804,7 +838,9 @@ const pColor=t=>t&&t.projectId&&proj(t.projectId)?proj(t.projectId).color:null;
 const projTag=p=>p?(p.tag||p.name.split(/\s+/)[0]).slice(0,10):'';
 const ptagT=t=>{const p=t&&t.projectId&&proj(t.projectId);return p?projTag(p)+' · ':''};
 const ptagH=t=>{const p=t&&t.projectId&&proj(t.projectId);return p?`<span class="ptag" style="--pj:${p.color}">${esc(projTag(p))}</span>`:''};
-const leftMins=t=>Math.max(0,(t.chunks-t.done)*25);
+const leftMins=t=>t.block?unitsLeft(t)*UNIT:Math.max(0,(t.chunks-t.done)*25);
+const chunkLabel=c=>task(c.taskId).block?`${dur(c.len)} block`:`${c.idx}/${c.total}`;
+const noteH=t=>t&&t.note?`<div class="tnote">${esc(t.note)}</div>`:'';
 function statusOf(t){
   if(t.completed)return{cls:'done',text:'Completed'};
   if(t.hold)return{cls:'wait',text:`On hold: ${t.hold.reason.toLowerCase()}${t.hold.until?` · back ${relDay(parseKey(t.hold.until))}`:''}`};
@@ -812,6 +848,7 @@ function statusOf(t){
   if(T&&T.taskId===t.id&&T.phase==='focus')return{cls:'ok',text:'In progress now'};
   const i=sched.info[t.id];if(!i)return{cls:'wait',text:'Not scheduled'};
   if(i.waitingOn&&i.unplaced){const b=task(i.waitingOn);return{cls:'wait',text:b&&b.hold?`Waiting: “${b.title}” is on hold`:`Starts after “${b?b.title:'another task'}”`}}
+  if(i.unplaced&&t.block)return{cls:'risk',text:`Needs ${dur(blockMins(t))} in one go, and no gap that long is free in the next ${sched.horizon} days`};
   if(i.unplaced)return{cls:'risk',text:`${i.unplaced} session${i.unplaced>1?'s':''} won’t fit in the next ${sched.horizon} days`};
   if(!i.first)return{cls:'ok',text:'All planned time used. Finish it or add time'};
   const nxt=`Next: ${relDay(i.first)} ${fmtT(i.first)}`;
@@ -865,7 +902,7 @@ function snapshotPlan(){
   const tk=dayKey(new Date());
   if(state.plans[tk])return;
   const byTask={};let n=0;
-  sched.chunks.filter(c=>c.key===tk).forEach(c=>{byTask[c.taskId]=(byTask[c.taskId]||0)+1;n++});
+  sched.chunks.filter(c=>c.key===tk).forEach(c=>{byTask[c.taskId]=(byTask[c.taskId]||0)+c.n;n+=c.n});
   state.plans[tk]={sessions:n,byTask,at:Date.now()};
   const keys=Object.keys(state.plans).sort();while(keys.length>45)delete state.plans[keys.shift()];
   save({auto:true});
@@ -916,7 +953,7 @@ function studyPick(){
   const st=state.tasks.filter(t=>t.study&&!t.completed&&!t.hold);
   const ready=st.filter(t=>!(t.blockers||[]).some(b=>{const x=task(b);return x&&!x.completed}));
   const list=ready.length?ready:st;
-  list.sort((a,b)=>(parseDT(a.deadline)||Infinity)-(parseDT(b.deadline)||Infinity));
+  list.sort((a,b)=>(a.block?1:0)-(b.block?1:0)||(parseDT(a.deadline)||Infinity)-(parseDT(b.deadline)||Infinity)); // blocks last: too long to start on a whim
   return list[0]||null;
 }
 function renderSide(){
@@ -925,10 +962,10 @@ function renderSide(){
     const t=task(T.taskId),p=t&&t.projectId?proj(t.projectId):null;
     if(T.phase==='focus'){
       const left=focusLeft(T),over=left<=0,paused=!!T.pausedAt;
-      html+=`<div class="card now ${over?'over':''}"><div class="now-label ${over?'ovr':''}"><span>●</span> ${over?'Past 25 minutes · keep going or finish':'Focus session'}${paused?' · paused':''}</div>
+      html+=`<div class="card now ${over?'over':''}"><div class="now-label ${over?'ovr':''}"><span>●</span> ${over?`Past ${dur(timerMins(T))} · keep going or finish`:T.len?`${dur(T.len)} block`:'Focus session'}${paused?' · paused':''}</div>
       <div class="now-title">${t?ptagH(t):''}${esc(t?t.title:'Task')}</div>
-      <div class="now-meta">${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}${t?`<span>${sessionLabel(t)}</span>`:''}</div>
-      <div class="timer-row"><div class="ring">${ringSvg(over?1:1-left/(S.focus*6e4),over?'var(--med)':'var(--accent)')}<div class="digits ${over?'ovr':''}" id="digits">${timerText(T)}</div></div>
+      <div class="now-meta">${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}${t&&!T.len?`<span>${sessionLabel(t)}</span>`:''}</div>${noteH(t)}
+      <div class="timer-row"><div class="ring">${ringSvg(over?1:1-left/(timerMins(T)*6e4),over?'var(--med)':'var(--accent)')}<div class="digits ${over?'ovr':''} ${T.len>=60?'long':''}" id="digits">${timerText(T)}</div></div>
       <div class="btn-row" style="flex-direction:column;flex:1">
         <button class="btn primary" data-act="t-finish">Finish session</button>
         <button class="btn" data-act="${paused?'t-resume':'t-pause'}">${paused?'Resume':'Pause'}</button>
@@ -946,8 +983,8 @@ function renderSide(){
       const t=task(next.taskId),p=t.projectId?proj(t.projectId):null,early=next.start>Date.now()+60e3;
       html+=`<div class="card now"><div class="now-label">Up next · ${relDay(next.start)} ${fmtT(next.start)}${next.pin?' · 📌':''}</div>
       <div class="now-title">${ptagH(t)}${esc(t.title)}</div>
-      <div class="now-meta"><span class="prio" style="--c:${PRI[t.priority].c}">● ${PRI[t.priority].label}</span>${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}<span>Session ${next.idx} of ${next.total}</span></div>
-      <div class="btn-row" style="margin-top:16px"><button class="btn primary" style="flex:1" data-act="start" data-id="${t.id}">▶ ${early?'Start now, early':'Start 25-minute session'}</button>${studyPick()&&!t.study?`<button class="btn" style="flex:1" data-act="revise">📖 Revise instead</button>`:''}</div></div>`;
+      <div class="now-meta"><span class="prio" style="--c:${PRI[t.priority].c}">● ${PRI[t.priority].label}</span>${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}<span>${t.block?chunkLabel(next):`Session ${next.idx} of ${next.total}`}</span></div>${noteH(t)}
+      <div class="btn-row" style="margin-top:16px"><button class="btn primary" style="flex:1" data-act="start" data-id="${t.id}">▶ ${early?'Start now, early':t.block?`Start ${dur(sessMins(t))} block`:'Start 25-minute session'}</button>${studyPick()&&!t.study?`<button class="btn" style="flex:1" data-act="revise">📖 Revise instead</button>`:''}</div></div>`;
     } else html+=`<div class="card now"><div class="now-label">All clear</div><div class="now-title">Nothing scheduled</div><p class="muted" style="margin:6px 0 14px">Add a task and it will be slotted into your free time.</p><button class="btn primary" data-act="new-task">+ New task</button></div>`;
   }
   const tk=dayKey(new Date());
@@ -1003,9 +1040,9 @@ function renderCal(opts={}){
     sched.habits.filter(h=>h.key===key).forEach(h=>items.push({s:h.s,e:h.e,type:'hb',h}));
     (sched.chases||[]).filter(c=>c.key===key).forEach(c=>items.push({s:c.s,e:c.s+15,type:'cs',c}));
     state.habitLog.filter(l=>l.date===key&&l.status==='done'&&l.s!=null).forEach(l=>{const hb=state.habits.find(x=>x.id===l.hid);items.push({s:l.s,e:l.e,type:'hbd',l,label:hb?hb.label:'Habit'})});
-    sched.chunks.filter(c=>c.key===key).forEach(c=>items.push({s:c.s,e:c.s+S.focus,type:'chunk',c}));
+    sched.chunks.filter(c=>c.key===key).forEach(c=>items.push({s:c.s,e:c.s+c.len,type:'chunk',c}));
     state.log.filter(l=>dayKey(l.start)===key).forEach(l=>{const s=minsOf(l.start);items.push({s,e:Math.max(s+10,dayKey(l.end)===key?minsOf(l.end):1440),type:'log',l})});
-    if(T&&isToday&&T.phase==='focus'&&T.startedAt){const s=minsOf(T.startedAt);items.push({s,e:Math.max(nowMin+1,s+S.focus),type:'run'})}
+    if(T&&isToday&&T.phase==='focus'&&T.startedAt){const s=minsOf(T.startedAt);items.push({s,e:Math.min(1440,Math.max(nowMin+1,s+timerMins(T))),type:'run'})}
     layoutLanes(items);
     for(const it of items){
       const top=(it.s-B.start)*PPM,h=Math.max(18,(it.e-it.s)*PPM-2);
@@ -1018,7 +1055,7 @@ function renderCal(opts={}){
       if(it.type==='cs'){const t=task(it.c.taskId);col+=`<div class="it cs row" style="${w}" data-cs="${it.c.taskId}" title="5-minute check: ${esc(t?t.title:'')}"><div class="t">☎ ${esc(t?t.title:'Chase')}</div><div class="m">5m</div></div>`}
       if(it.type==='hbd')col+=`<div class="it hb done${row}" style="${w}" data-hkey="${it.l.date}" data-hid="${it.l.hid}" data-hs="${it.l.s}"><div class="t">✓ ${esc(it.label)}</div></div>`;
       if(it.type==='chunk'){const c=it.c,t=task(c.taskId),pc=pColor(t);
-        col+=`<div class="it chunk${row}${c.late?' late':''}${c.pin?' pinned':''}" style="${w};--pc:${PRI[t.priority].c};${pc?'--pj:'+pc:''}" data-cid="${c.cid}" data-id="${t.id}"><div class="t">${c.pin?'📌 ':''}${ptagH(t)}${esc(t.title)}</div><div class="m">${c.idx}/${c.total}${row?'':' · '+fmtT(c.start)}${c.late?' · late':''}</div></div>`}
+        col+=`<div class="it chunk${row}${c.late?' late':''}${c.pin?' pinned':''}${t.block?' block':''}" title="${esc(t.title+(t.note?'\n'+t.note:''))}" style="${w};--pc:${PRI[t.priority].c};${pc?'--pj:'+pc:''}" data-cid="${c.cid}" data-id="${t.id}"><div class="t">${c.pin?'📌 ':''}${ptagH(t)}${esc(t.title)}</div><div class="m">${chunkLabel(c)}${row?'':' · '+fmtT(c.start)}${c.late?' · late':''}</div></div>`}
       if(it.type==='log'){const t=task(it.l.taskId);col+=`<div class="it logged${row}" style="${w}"><div class="t">✓ ${t?ptagH(t):''}${esc(t?t.title:it.l.title||'Session')}</div><div class="m">${dur(it.l.mins||25)}</div></div>`}
       if(it.type==='run'){const t=task(T.taskId);col+=`<div class="it run${row}" style="${w}" data-run="1"><div class="t">● ${t?ptagH(t):''}${esc(t?t.title:'Focus')}</div><div class="m">Now</div></div>`}
     }
@@ -1045,7 +1082,7 @@ function colAt(x,y){const el=document.elementFromPoint(x,y);return el?el.closest
 function yMin(col,y){const B=calBounds();return B.start+(y-col.getBoundingClientRect().top)/PPM}
 function dragStart(col,x,y,evEl,chEl){
   const B=calBounds();
-  if(chEl){const c=sched.chunks.find(z=>z.cid===chEl.dataset.cid);if(!c)return;drag={mode:'pin',c,len:state.settings.focus,off:yMin(col,y)-c.s,x0:x,y0:y,moved:false,el:chEl,col}}
+  if(chEl){const c=sched.chunks.find(z=>z.cid===chEl.dataset.cid);if(!c)return;drag={mode:'pin',c,len:c.len,off:yMin(col,y)-c.s,x0:x,y0:y,moved:false,el:chEl,col}}
   else if(evEl){const ev=state.events.find(e=>e.id===evEl.dataset.eid);if(!ev)return;drag={mode:'move',ev,len:toMin(ev.end)-toMin(ev.start),off:yMin(col,y)-toMin(ev.start),x0:x,y0:y,moved:false,el:evEl,col}}
   else drag={mode:'create',a:snap(yMin(col,y)),x0:x,y0:y,moved:false,col};
   drag.B=B;
@@ -1081,6 +1118,7 @@ function dragEnd(){
 }
 function setPin(c,key,s){
   if(c.pin){const p=state.pins.find(x=>x.id===c.pin.id);if(p){p.date=key;p.s=s;return}}
+  if(task(c.taskId).block)state.pins=state.pins.filter(p=>p.taskId!==c.taskId); // one pin holds the whole block
   state.pins.push({id:uid(),taskId:c.taskId,date:key,s});
 }
 function bindCal(){
@@ -1144,9 +1182,9 @@ function startTimer(id){
   if(t.completed)uncompleteTask(t);
   if(t.chunks-t.done<1)t.chunks=t.done+1;
   const soon=state.pins.filter(p=>p.taskId===id).sort((a,b)=>at(a.date,a.s)-at(b.date,b.s))[0];
-  if(soon)state.pins=state.pins.filter(p=>p!==soon);
+  if(soon)state.pins=state.pins.filter(p=>t.block?p.taskId!==id:p!==soon);
   const prev=state.timer&&state.timer.streak||0;
-  state.timer={taskId:id,phase:'focus',startedAt:Date.now(),pausedAcc:0,pausedAt:null,chimed:false,streak:prev};
+  state.timer={taskId:id,phase:'focus',startedAt:Date.now(),pausedAcc:0,pausedAt:null,chimed:false,streak:prev,...(t.block?{len:blockMins(t)}:{})};
   save();closeSheet();if(ui.view!=='plan')go('plan');refresh();
 }
 function startBreak(taskId){
@@ -1161,7 +1199,7 @@ function openWorkedSheet(){
     <div><div class="now-title" style="margin-top:0">${t?ptagH(t):''}${esc(t?t.title:'Session')}</div><div class="now-meta">Started ${fmtT(T.startedAt)} · timer shows ${dur(mins)}</div></div>
     <div class="hm"><div class="field"><label for="wf-h">Hours</label><input id="wf-h" type="number" inputmode="numeric" min="0" max="12" value="${Math.floor(mins/60)}" class="mono"></div>
       <div class="field"><label for="wf-m">Minutes</label><input id="wf-m" type="number" inputmode="numeric" min="0" max="59" value="${mins%60}" class="mono"></div><span></span></div>
-    <div class="chips">${[...new Set([25,mins,Math.max(5,mins-5)])].sort((a,b)=>a-b).map(m=>`<button type="button" class="chip" data-wm="${m}">${dur(m)}</button>`).join('')}</div>
+    <div class="chips">${[...new Set([timerMins(T),mins,Math.max(5,mins-5)])].sort((a,b)=>a-b).map(m=>`<button type="button" class="chip" data-wm="${m}">${dur(m)}</button>`).join('')}</div>
     <p class="help">Edit it if you stopped for a while without pausing.</p>
     <div class="sheet-f"><button type="button" class="btn ghost spacer" data-act="t-resume">Keep going</button><button class="btn primary" type="submit">Log it and take a break</button></div></form>`,root=>{
     root.addEventListener('click',e=>{const c=e.target.closest('[data-wm]');if(c){const m=+c.dataset.wm;$('#wf-h').value=Math.floor(m/60);$('#wf-m').value=m%60}});
@@ -1185,13 +1223,13 @@ function tick(){
   if(!T){if(document.title!=='Focusline Planner')document.title='Focusline Planner';return}
   if(T.phase==='break'&&Date.now()>=T.endsAt){state.timer=null;chime(false);buzz();notify('Break over','Ready for the next session');toast('Break over. Ready for the next session');save();refresh();return}
   if(T.phase==='focus'&&!T.pausedAt&&!T.chimed&&focusLeft(T)<=0){
-    T.chimed=true;chime(true);buzz();const t=task(T.taskId);notify('25 minutes up',`${t?ptagT(t)+t.title:'Session'}: keep going or finish`);save();
+    T.chimed=true;chime(true);buzz();const t=task(T.taskId);notify(`${T.len?dur(T.len):'25 minutes'} up`,`${t?ptagT(t)+t.title:'Session'}: keep going or finish`);save();
     if(ui.view==='plan')renderSide();renderMini();
   }
   const txt=timerText(T);
   const d=$('#digits');if(d)d.textContent=txt;
   const fg=$('#ring-fg');
-  if(fg){const tot=T.phase==='focus'?state.settings.focus*6e4:(T.brkLen||state.settings.brk)*6e4;const left=T.phase==='focus'?focusLeft(T):T.endsAt-Date.now();fg.setAttribute('stroke-dashoffset',CIRC*Math.max(0,left)/tot)}
+  if(fg){const tot=T.phase==='focus'?timerMins(T)*6e4:(T.brkLen||state.settings.brk)*6e4;const left=T.phase==='focus'?focusLeft(T):T.endsAt-Date.now();fg.setAttribute('stroke-dashoffset',CIRC*Math.max(0,left)/tot)}
   const md=$('#mini-digits');if(md)md.textContent=txt;
   const t=task(T.taskId);document.title=`${txt} · ${T.phase==='focus'?(t?ptagT(t)+t.title:'Focus'):'Break'}`;
 }
@@ -1281,15 +1319,15 @@ function taskRow(t){
   return `<div class="task ${t.completed?'done':''}" style="--pc:${PRI[t.priority].c}" data-act="edit-task" data-id="${t.id}">
     <button class="chk ${t.completed?'on':''}" data-act="toggle-done" data-id="${t.id}" aria-label="${t.completed?'Mark not done':'Mark done'}">${t.completed?'✓':''}</button>
     <div style="min-width:0"><div class="tt">${esc(t.title)} ${t.repeat?`<span class="tag">↻ ${REPEATS[t.repeat]}</span>`:''}</div>
-      <div class="meta">${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}<span>${t.study?'Study':t.context==='work'?'Work':'Personal'}</span><span class="mono">${dur(leftMins(t))} left</span>${startsLater(t)&&!t.completed?`<span style="color:var(--accent)">From ${relDay(parseKey(startKey(t)))}</span>`:''}${dl?`<span>${t.soft?'Target':'Due'} ${relDay(dl)} ${fmtT(dl)}</span>`:''}${locked.length?`<span style="color:var(--med)">🔒 After ${esc(locked[0].title)}${locked.length>1?` +${locked.length-1}`:''}</span>`:''}</div>
-      <div class="status ${st.cls}">${esc(st.text)}</div>${t.hold?`<div class="muted" style="font-size:13px;margin-top:2px">${t.hold.note?esc(t.hold.note)+' · ':''}on hold ${holdAge(t)} · ${esc(lastChasedTxt(t).toLowerCase())}</div>`:''}</div>
+      <div class="meta">${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}<span>${t.study?'Study':t.context==='work'?'Work':'Personal'}</span><span class="mono">${dur(leftMins(t))} left${t.block&&!t.completed?' · one block':''}</span>${startsLater(t)&&!t.completed?`<span style="color:var(--accent)">From ${relDay(parseKey(startKey(t)))}</span>`:''}${dl?`<span>${t.soft?'Target':'Due'} ${relDay(dl)} ${fmtT(dl)}</span>`:''}${locked.length?`<span style="color:var(--med)">🔒 After ${esc(locked[0].title)}${locked.length>1?` +${locked.length-1}`:''}</span>`:''}</div>
+      <div class="status ${st.cls}">${esc(st.text)}</div>${noteH(t)}${t.hold?`<div class="muted" style="font-size:13px;margin-top:2px">${t.hold.note?esc(t.hold.note)+' · ':''}on hold ${holdAge(t)} · ${esc(lastChasedTxt(t).toLowerCase())}</div>`:''}</div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px">${prog}${t.completed?'':t.hold?`<button class="btn sm" data-act="resume-task" data-id="${t.id}">▶ Resume</button>`:`<button class="icon-btn" data-act="start" data-id="${t.id}" aria-label="Start ${esc(t.title)} now" title="Start now">▶</button>`}</div></div>`;
 }
 function renderTasks(){
   const v=$('#v-tasks');
   const list=state.tasks.filter(t=>ui.filter==='all'||(ui.filter==='work'?t.context==='work':ui.filter==='study'?t.study:t.context!=='work'&&!t.study));
   const open=list.filter(t=>!t.completed&&!t.hold),held=list.filter(t=>!t.completed&&t.hold),done=list.filter(t=>t.completed);
-  let h=`<div class="view-head"><div><h2>Tasks</h2><p>Each task is split into 25-minute sessions and placed in your free time, highest priority first.</p></div><button class="btn primary" data-act="new-task">+ New task</button></div>`;
+  let h=`<div class="view-head"><div><h2>Tasks</h2><p>Each task is split into 25-minute sessions, unless you keep it in one block, and placed in your free time, highest priority first.</p></div><button class="btn primary" data-act="new-task">+ New task</button></div>`;
   if(aiReady)h+=`<div class="card qa"><label class="lbl" for="qa-text">Quick add with Claude</label><textarea id="qa-text" placeholder="e.g. Pension switch report, about 3 hours, high priority, by Friday. Also file notes every Monday."></textarea><div class="btn-row"><button class="btn primary" data-act="ai-add" id="ai-add-btn">Turn into tasks</button><span class="help" style="align-self:center">Claude fills in priority, time and deadline. You check before anything is added.</span></div></div>`;
   h+=`<div class="filters">${[['all','All'],['work','Work'],['personal','Personal'],['study','Study']].map(([k,l])=>`<button class="chip" data-act="filter" data-f="${k}" aria-pressed="${ui.filter===k}">${l}</button>`).join('')}</div>`;
   if(!open.length)h+=`<div class="empty" style="margin-top:14px">No open tasks here.</div>`;
@@ -1511,6 +1549,8 @@ function openTaskSheet(t,preset={}){
       <div class="chips" style="margin-top:6px">${[1,2,4,6,8,12].map(n=>`<button type="button" class="chip" data-chunks="${n}">${dur(n*25)}</button>`).join('')}</div>
       ${isNew&&er&&(er.r>1.15||er.r<0.85)?`<div class="hint" id="tf-hint"><span>Your tasks usually take <b>${fmtN(er.r)}×</b> your first guess.</span><button type="button" class="btn sm" id="tf-adj">Adjust to <span id="tf-adjv"></span></button></div>`:''}
       ${t.done?`<p class="help">${dur(t.done*25)} already logged.</p>`:''}</div>
+    <label class="toggle"><input type="checkbox" id="tf-block" ${t.block?'checked':''}><span><b>Keep in one block</b><br><span class="help">For timed papers and anything you can’t break up. It’s planned back to back, with no breaks.</span></span></label>
+    <div class="field"><label for="tf-note">Note (optional)</label><input id="tf-note" value="${esc(t.note||'')}" placeholder="e.g. After the long run"></div>
     ${startField('tf-sd',t.startDate,'Can start')}
     <div class="two"><div class="field"><label for="tf-dd">Deadline date</label><input type="date" id="tf-dd" value="${dd||''}"></div><div class="field"><label for="tf-dt">Time</label><input type="time" id="tf-dt" value="${dt||'17:00'}"></div></div>
     <label class="toggle"><input type="checkbox" id="tf-soft" ${t.soft?'checked':''}><span><b>Flexible deadline</b><br><span class="help">Aim for it, but fine if it runs over.</span></span></label>
@@ -1522,12 +1562,13 @@ function openTaskSheet(t,preset={}){
     <div class="sheet-f">${!isNew?`<button type="button" class="btn danger spacer" data-act="del-task" data-id="${t.id}">Delete</button>`:''}${!isNew&&!t.completed?`${t.hold?'':`<button type="button" class="btn" data-act="hold-task" data-id="${t.id}">Put on hold</button>`}<button type="button" class="btn okb" data-act="complete-task" data-id="${t.id}">✓ Complete task</button>${t.hold?'':`<button type="button" class="btn" data-act="start" data-id="${t.id}">▶ Start now</button>`}`:''}<button class="btn primary" type="submit">${isNew?'Add to plan':'Save'}</button></div>
   </form>`,root=>{
     segBind(root);bindStart(root,'tf-sd');
-    const upd=()=>{$('#tf-ch').textContent=left;$('#tf-chh').textContent=`≈ ${dur(left*25)}`;if($('#tf-adjv'))$('#tf-adjv').textContent=dur(Math.max(1,Math.round(left*er.r))*25)};upd();
+    const upd=()=>{const u=$('#tf-block').checked?UNIT:25;$('#tf-ch').textContent=left;$('#tf-chh').textContent=u===25?`≈ ${dur(left*25)}`:`${dur(left*u)} without a break`;$$('[data-chunks]',root).forEach(b=>b.textContent=dur(b.dataset.chunks*u));if($('#tf-adjv'))$('#tf-adjv').textContent=dur(Math.max(1,Math.round(left*er.r))*u)};upd();
+    $('#tf-block').addEventListener('change',upd);
     root.addEventListener('click',e=>{const s=e.target.closest('[data-step]');if(s){left=Math.max(1,Math.min(120,left+Number(s.dataset.step)));upd()}const c=e.target.closest('[data-chunks]');if(c){left=Number(c.dataset.chunks);upd()}if(e.target.closest('#tf-adj')){left=Math.max(1,Math.round(left*er.r));upd();$('#tf-hint').remove()}});
     $('#tf').addEventListener('submit',e=>{e.preventDefault();
       const title=$('#tf-title').value.trim();if(!title)return;
       const ddv=$('#tf-dd').value,dtv=$('#tf-dt').value||'23:59';
-      const data={title,startDate:$('#tf-sd').value||null,priority:segVal(root,'priority'),deadline:ddv?ddv+'T'+dtv:null,context:segVal(root,'context'),soft:$('#tf-soft').checked,study:$('#tf-study').checked,repeat:$('#tf-rep').value,projectId:$('#tf-p').value||null,blockers:$$('.blist input:checked',root).map(i=>i.value)};
+      const data={title,startDate:$('#tf-sd').value||null,priority:segVal(root,'priority'),deadline:ddv?ddv+'T'+dtv:null,context:segVal(root,'context'),soft:$('#tf-soft').checked,study:$('#tf-study').checked,block:$('#tf-block').checked,note:$('#tf-note').value.trim(),repeat:$('#tf-rep').value,projectId:$('#tf-p').value||null,blockers:$$('.blist input:checked',root).map(i=>i.value)};
       if(isNew)state.tasks.push({id:uid(),done:0,created:Date.now(),completed:false,chunks:left,est:left,...data});
       else{const x=task(t.id);const newChunks=x.done+left;if(!x.done)x.est=left;Object.assign(x,data,{chunks:Math.abs(newChunks-x.chunks)<1e-6?x.chunks:(Math.ceil(x.chunks-x.done-1e-6)===left?x.chunks:newChunks)})}
       save();closeSheet();refresh();toast(isNew?`Added “${title}” to your plan`:'Task updated');
@@ -1555,7 +1596,7 @@ function askRemaining(id){
       if(mins<=0){closeSheet();completeWithUndo(t);return}
       const before=t.chunks;
       state.estLog.push({taskId:t.id,title:t.title,date:dayKey(new Date()),before:Math.round(left),after:mins});state.estLog=state.estLog.slice(-200);
-      t.chunks=t.done+mins/25;save();closeSheet();refresh({animate:true});
+      t.chunks=t.done+mins/(t.block?UNIT:25);save();closeSheet();refresh({animate:true});
       toast(`Updated to ${dur(mins)} left · replanned`,'Undo',()=>{t.chunks=before;state.estLog.pop();save();refresh()});
     });
   });
@@ -1576,7 +1617,7 @@ function openHoldSheet(t){
     root.addEventListener('click',e=>{const q=e.target.closest('[data-q]');if(q)$('#hf2-d').value=q.dataset.q});
     $('#hf2').addEventListener('submit',e=>{e.preventDefault();
       const was=t.hold?{...t.hold}:null;
-      const freed=sched.chunks.filter(c=>c.taskId===t.id).length;
+      const freed=sched.chunks.filter(c=>c.taskId===t.id).reduce((a,c)=>a+c.n,0);
       t.hold={reason,note:$('#hf2-n').value.trim(),since:was?was.since:Date.now(),until:$('#hf2-d').value||null};
       save();closeSheet();refresh({animate:true});
       if(was)toast('Hold updated');
@@ -1605,12 +1646,12 @@ function openGcalSheet(g){
 }
 function openChunkSheet(cid){
   const c=sched.chunks.find(x=>x.cid===cid);if(!c)return;const t=task(c.taskId),p=t.projectId?proj(t.projectId):null,dl=parseDT(t.deadline);
-  openSheet(`${sheetHead('Focus session')}<div class="form">
-    <div><div class="now-title" style="margin-top:0">${c.pin?'📌 ':''}${ptagH(t)}${esc(t.title)}</div><div class="now-meta"><span class="prio" style="--c:${PRI[t.priority].c}">● ${PRI[t.priority].label}</span>${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}</div></div>
-    <div class="summary"><div class="stat"><b>${fmtT(c.start)}</b><span>${relDay(c.start)}</span></div><div class="stat"><b>${c.idx}/${c.total}</b><span>Session</span></div><div class="stat"><b>${dl?dl.getDate()+' '+MON[dl.getMonth()]:'None'}</b><span>Deadline</span></div></div>
-    ${c.late?'<div class="alert"><span>⚠</span><div>This session falls after the deadline.</div></div>':''}
+  openSheet(`${sheetHead(t.block?'One block':'Focus session')}<div class="form">
+    <div><div class="now-title" style="margin-top:0">${c.pin?'📌 ':''}${ptagH(t)}${esc(t.title)}</div><div class="now-meta"><span class="prio" style="--c:${PRI[t.priority].c}">● ${PRI[t.priority].label}</span>${p?`<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`:''}</div>${noteH(t)}</div>
+    <div class="summary"><div class="stat"><b>${fmtT(c.start)}</b><span>${relDay(c.start)}</span></div><div class="stat"><b>${t.block?dur(c.len):`${c.idx}/${c.total}`}</b><span>${t.block?'In one go':'Session'}</span></div><div class="stat"><b>${dl?dl.getDate()+' '+MON[dl.getMonth()]:'None'}</b><span>Deadline</span></div></div>
+    ${c.late?'<div class="alert"><span>⚠</span><div>This falls after the deadline.</div></div>':''}
     <button class="btn primary" data-act="start" data-id="${t.id}">▶ ${c.start>Date.now()+6e4?'Start early, right now':'Start now'}</button>
-    <div class="two"><button class="btn" data-act="log-session" data-id="${t.id}">✓ Complete this session</button><button class="btn okb" data-act="complete-task" data-id="${t.id}">✓ Complete whole task</button></div>
+    <div class="${t.block?'form':'two'}">${t.block?'':`<button class="btn" data-act="log-session" data-id="${t.id}">✓ Complete this session</button>`}<button class="btn okb" data-act="complete-task" data-id="${t.id}">✓ Complete whole task</button></div>
     <div class="two">${c.pin?`<button class="btn" data-act="unpin" data-pid="${c.pin.id}">Unpin</button>`:`<button class="btn" data-act="pin-here" data-cid="${c.cid}">📌 Pin to ${fmtT(c.start)}</button>`}<button class="btn ghost" data-act="edit-task" data-id="${t.id}">Edit task</button></div><button class="btn" data-act="hold-task" data-id="${t.id}">Put on hold</button></div>`);
 }
 function openInstanceSheet(rid,key){
@@ -1677,14 +1718,14 @@ function openHabitDaySheet(hid,key,s){
 function openReviseSheet(){
   const s=studyPick();if(!s)return;
   const saved=state.timer,S=state.settings,now=Date.now();
-  state.timer={taskId:s.id,phase:'focus',startedAt:now,pausedAcc:0,pausedAt:null};
+  state.timer={taskId:s.id,phase:'focus',startedAt:now,pausedAcc:0,pausedAt:null,...(s.block?{len:blockMins(s)}:{})};
   const sim=buildSchedule();state.timer=saved;
   const dl=parseDT(s.deadline),daysLeft=dl?Math.max(0,dayDiff(dl)):null;
   const rows=state.tasks.filter(t=>!t.completed&&!t.study).map(t=>{const a=sched.info[t.id],b=sim.info[t.id];if(!a||!b||a.lastEnd===b.lastEnd||!isFinite(b.lastEnd))return null;return{t,end:b.lastEnd,newRisk:b.late&&!a.late,risk:b.late}}).filter(Boolean);
   const anyRisk=rows.some(r=>r.newRisk);
   openSheet(`${sheetHead('Revise instead?')}<div class="form">
     <div><div class="now-title" style="margin-top:0">${esc(s.title)}</div><div class="now-meta"><span class="mono">${dur(s.done*25)} done</span><span>· ${dur(leftMins(s))} left${daysLeft!=null?`, ${daysLeft} day${daysLeft===1?'':'s'} to go`:''}</span></div></div>
-    <p style="margin:0">Swap your next session for 25 minutes of revision. Everything else moves back to make room.</p>
+    <p style="margin:0">Swap your next session for ${dur(sessMins(s))} of revision. Everything else moves back to make room.</p>
     ${rows.length?`<div class="prev">${rows.map(r=>`<div class="prow" style="--pc:${PRI[r.t.priority].c}"><div><div style="font-weight:600">${esc(r.t.title)}</div><div style="font-size:13px;margin-top:2px;color:${r.risk?'var(--high)':'var(--muted)'}">Now finishes ${relDay(r.end)} ${fmtT(r.end-5*6e4)}${r.newRisk?' · would miss its deadline':''}</div></div></div>`).join('')}</div>`:'<p class="help">Nothing else needs to move.</p>'}
     ${anyRisk?'<div class="alert"><span>⚠</span><div>Revising now pushes a task past its deadline. You can still go ahead.</div></div>':''}
     <div class="sheet-f"><button class="btn ghost" data-act="close">Not now</button><button class="btn primary" data-act="start" data-id="${s.id}">📖 Start revising</button></div></div>`);
