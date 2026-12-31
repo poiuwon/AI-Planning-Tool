@@ -610,6 +610,7 @@ const GC='Google Calendar';
 const gcal={status:'off',events:[],storedAt:null,mcp:null,parts:[],freeDays:[]};
 const localISO=d=>dayKey(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())+':00';
 const GC_DENY=['needs_reauth','server_not_connected','blocked_by_policy','approval_required','not_in_manifest','not_granted','selection_required','capability_disabled','capability_removed','consent_required'];
+const isFree=e=>e.transparency==='transparent'||e.availability==='AVAILABILITY_FREE';
 function parseGcal(p){
   gcal.freeDays=[];if(!state.settings.gcal)return[];
   const list=p&&Array.isArray(p.events)?p.events:[];
@@ -621,12 +622,12 @@ function parseGcal(p){
       if(mode==='off'||e.status==='cancelled'||e.eventType==='WORKING_LOCATION'||e.eventType==='BIRTHDAY')continue;
       const label=e.summary||'Busy',end=day(e.end),until=end&&end>from?end:addDays(from,1),hidden=new Set(state.gcalHidden||[]); // the end date is the day after the last one
       if(ignore.includes(label.trim().toLowerCase()))continue;
-      if(mode!=='all'&&e.transparency==='transparent'){if(until>startOfDay(new Date()))free.add(label);continue}
+      if(mode!=='all'&&isFree(e)){if(until>startOfDay(new Date()))free.add(label);continue}
       for(let d=from<oldest?oldest:from,n=0;d<until&&n<200;d=addDays(d,1),n++){const id=(e.id||label)+'@'+dayKey(d);if(!hidden.has(id))out.push({id,label,date:dayKey(d),s:0,e:1440,all:true})}
       continue;
     }
     if(!e||e.status==='cancelled'||!e.start||!e.start.dateTime||!e.end||!e.end.dateTime)continue;
-    if(e.transparency==='transparent'||e.eventType==='WORKING_LOCATION')continue;
+    if(isFree(e)||e.eventType==='WORKING_LOCATION')continue;
     const label=e.summary||'Busy';
     if(ignore.includes(label.trim().toLowerCase()))continue;
     const hidden=new Set(state.gcalHidden||[]);

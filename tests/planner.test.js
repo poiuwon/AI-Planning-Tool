@@ -231,7 +231,7 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     assert.deepStrictEqual(await p.evaluate(()=>gcal.events.map(e=>[e.date,e.all])),[['2027-01-30',true],['2027-01-31',true],['2027-02-01',true]]);
     assert.equal((await ch('a'))[0].slice(0,10),'2027-02-02');assert.equal((await ch('w'))[0].slice(0,10),'2027-02-02');assert.match(await p.evaluate(()=>gcalStatusText()),/· 1 event in/)});
   run('all-day events marked Free are named, and block only if you ask',gc(),async p=>{
-    await cal(p,{[D1]:[[['Exam <b>','2027-01-08','2027-01-09',{transparency:'transparent'}],['Mum','2027-01-09','2027-01-10',{eventType:'BIRTHDAY'}],['Leave','2027-01-11','2027-01-12']]]});await settle(p);
+    await cal(p,{[D1]:[[['Exam <b>','2027-01-08','2027-01-09',{transparency:'transparent'}],['Mum','2027-01-09','2027-01-10',{eventType:'BIRTHDAY'}],['Leave','2027-01-11','2027-01-12'],['Maybe','2027-01-13T09:00:00Z','2027-01-13T10:00:00Z',{availability:'AVAILABILITY_FREE'}]]]});await settle(p);
     const days=()=>p.evaluate(()=>gcal.events.map(e=>e.date));assert.deepStrictEqual(await days(),['2027-01-11']);
     await p.evaluate(()=>go('routine'));assert.match(await p.locator('#gc-free').textContent(),/marked “Free”: Exam <b>\./);
     await p.locator('#s-ga').selectOption('all');assert.deepStrictEqual(await days(),['2027-01-08','2027-01-11']);assert.equal(await p.locator('#gc-free').count(),0);
