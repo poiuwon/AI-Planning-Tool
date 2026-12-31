@@ -606,10 +606,11 @@ async function initAI(){
 
 /* ================= Google Calendar ================= */
 const GC='Google Calendar';
-const gcal={status:'off',events:[],storedAt:null,mcp:null,input:null};
+const gcal={status:'off',events:[],storedAt:null,mcp:null,parts:[]};
 const localISO=d=>dayKey(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())+':00';
 const GC_DENY=['needs_reauth','server_not_connected','blocked_by_policy','approval_required','not_in_manifest','not_granted','selection_required','capability_disabled','capability_removed','consent_required'];
 function parseGcal(p){
+  if(!state.settings.gcal)return[];
   const list=p&&Array.isArray(p.events)?p.events:[];
   const ignore=state.settings.gcalIgnore.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
   const out=[];
@@ -630,32 +631,65 @@ function parseGcal(p){
   return out;
 }
 let gcalRaw=null;
-function gcalApply(payload,storedAt){gcalRaw=payload;gcal.events=parseGcal(payload);gcal.status='ok';gcal.storedAt=storedAt||Date.now();refresh()}
+/* The calendar is read in stretches: one request returns 250 events at most, and the planner looks up to 120 days ahead. */
+const GC_DAYS=30,GC_PARTS=4;
+function gcalInput(k){const s=startOfDay(new Date());return{startTime:localISO(addDays(s,k*GC_DAYS)),endTime:localISO(addDays(s,(k+1)*GC_DAYS)),orderBy:'startTime',pageSize:250}}
+function gcalMerge(){
+  const seen=new Set(),events=[]; // an event that crosses two stretches comes back in both
+  gcal.parts.forEach(p=>(p.events||[]).forEach(e=>{if(e&&e.id){if(seen.has(e.id))return;seen.add(e.id)}events.push(e)}));
+  gcalRaw={events};gcal.events=parseGcal(gcalRaw);
+}
+async function gcalApply(k,payload,storedAt){
+  const p=gcal.parts[k],turn=p.turn=(p.turn||0)+1,list=x=>x&&Array.isArray(x.events)?x.events:[];
+  let events=list(payload),token=payload&&payload.nextPageToken,failed=false;
+  const put=()=>{p.events=events;p.state=token?failed?'error':'loading':'ok';if(k===0){gcal.status='ok';gcal.storedAt=storedAt||Date.now()}gcalMerge();refresh()};
+  put();
+  if(k===0)for(let n=1;n<GC_PARTS;n++)gcalWatch(n); // only once the first read is allowed and working
+  for(let n=0;token&&n<10;n++){
+    try{const r=await gcal.mcp.callTool(GC,'list_events',{...p.input,pageToken:token},{cache:{staleTime:5*60e3,gcTime:24*36e5}});
+      if(p.turn!==turn)return;events=[...events,...list(r.payload)];token=r.payload&&r.payload.nextPageToken}
+    catch(e){if(p.turn!==turn)return;failed=true;break}
+    if(!token)break;
+  }
+  if(p.events!==events||failed||token){failed=failed||!!token;put()}
+}
+function gcalFail(k,code){
+  if(GC_DENY.includes(code)){gcal.parts.forEach(p=>{p.turn=(p.turn||0)+1;p.events=null;p.state='error'});gcalMerge();gcal.status=code}
+  else{gcal.parts[k].state='error';if(k===0)gcal.status=code}
+  refresh();
+}
+function gcalWatch(k){
+  const p=gcal.parts[k]=gcal.parts[k]||{input:gcalInput(k),state:'loading'};if(p.watching)return;p.watching=true;
+  try{gcal.mcp.watchTool(GC,'list_events',p.input,ev=>{
+    if(ev.type==='data')gcalApply(k,ev.result.payload,ev.result.cache?ev.result.cache.storedAt:Date.now());
+    else gcalFail(k,ev.error&&ev.error.code||'upstream_error');
+  },{refetchInterval:(k?60:10)*60e3,cache:{staleTime:(k?30:5)*60e3,gcTime:24*36e5}})}catch(e){p.watching=false;gcalFail(k,'upstream_error')}
+}
 async function initGcal(){
   if(!state.settings.gcal||!window.claude||!window.claude.use)return;
   try{
     const mcp=await within(claude.use('mcp'),10000);
     if(!mcp){gcal.status='unavailable';if(ui.view==='routine')renderRoutine();return}
-    gcal.mcp=mcp;
-    const s=startOfDay(new Date());
-    gcal.input={startTime:localISO(s),endTime:localISO(addDays(s,21)),orderBy:'startTime',pageSize:250};
-    gcal.status='loading';
-    mcp.watchTool(GC,'list_events',gcal.input,ev=>{
-      if(ev.type==='data')gcalApply(ev.result.payload,ev.result.cache?ev.result.cache.storedAt:Date.now());
-      else{const c=ev.error&&ev.error.code||'upstream_error';if(GC_DENY.includes(c)){gcal.events=[];gcalRaw=null}gcal.status=c;refresh()}
-    },{refetchInterval:10*60e3,cache:{staleTime:5*60e3,gcTime:24*36e5}});
+    gcal.mcp=mcp;gcal.status='loading';gcalWatch(0);
   }catch(e){gcal.status='upstream_error'}
 }
 async function gcalConnect(){
   if(!gcal.mcp){toast('Google Calendar isn’t available in this view');return}
   gcal.status='loading';renderRoutine();
-  try{const r=await gcal.mcp.callTool(GC,'list_events',gcal.input,{cache:{staleTime:0,gcTime:24*36e5}});gcalApply(r.payload,Date.now());toast('Google Calendar connected')}
+  try{const r=await gcal.mcp.callTool(GC,'list_events',gcal.parts[0].input,{cache:{staleTime:0,gcTime:24*36e5}});gcalApply(0,r.payload,Date.now());toast('Google Calendar connected')}
   catch(e){gcal.status=e&&e.code||'upstream_error';refresh()}
+}
+/* How far ahead the calendar has been read without a gap */
+function gcalReach(){
+  const n=gcal.parts.findIndex(p=>p.state!=='ok'),bad=n<0?null:gcal.parts[n];
+  return{all:n<0&&gcal.parts.length===GC_PARTS,failed:!!bad&&bad.state==='error',to:addDays(parseDT((bad||gcal.parts[gcal.parts.length-1]).input[bad?'startTime':'endTime'].slice(0,16)),-1)};
 }
 function gcalStatusText(){
   const s=gcal.status;
   if(!state.settings.gcal)return'Off';
-  if(s==='ok')return`Connected · ${gcal.events.length} event${gcal.events.length===1?'':'s'} in the next 3 weeks · updated ${fmtT(gcal.storedAt)}`;
+  if(s==='ok'){const g=gcalReach(),n=`${gcal.events.length} event${gcal.events.length===1?'':'s'}`;
+    if(g.failed)return g.to<startOfDay(new Date())?'Connected, but some events couldn’t be read. It will try again later.':`Connected · ${n} · only read as far as ${fmtDay(g.to)}. It will try the rest again later.`;
+    return`Connected · ${n} ${g.all?'in the next 4 months':'so far, checking further ahead…'} · updated ${fmtT(gcal.storedAt)}`}
   if(s==='loading')return'Checking your calendar…';
   if(s==='approval_required'||s==='not_in_manifest'||s==='consent_required')return'Needs your permission. Tap Connect.';
   if(s==='needs_reauth')return'Your Google sign-in has expired. Reconnect Google Calendar in claude.ai Settings → Connectors.';
@@ -1798,7 +1832,7 @@ function renderRoutine(){
     </div>
     <div class="card form">
       <h3>Google Calendar</h3>
-      <label class="toggle"><input type="checkbox" data-set="gcal" ${S.gcal?'checked':''}><span><b>Block time for my calendar events</b><br><span class="help">Calls and meetings in the next 3 weeks are treated as busy. Read only: nothing is written to your calendar.</span></span></label>
+      <label class="toggle"><input type="checkbox" data-set="gcal" ${S.gcal?'checked':''}><span><b>Block time for my calendar events</b><br><span class="help">Calls and meetings in the next 4 months are treated as busy. All-day events and ones marked “Free” aren’t. Read only: nothing is written to your calendar.</span></span></label>
       <div class="alert ${gOk?'info':'wait'}" style="font-size:14px"><span>${gOk?'●':'○'}</span><div>${esc(gcalStatusText())}</div></div>
       ${S.gcal&&(gNeed||gcal.status==='upstream_error'||gcal.status==='server_unavailable')?'<button class="btn primary" data-act="gcal-connect" style="align-self:flex-start">Connect Google Calendar</button>':''}
       <div class="field"><label for="s-gi">Ignore events with these exact names</label><input id="s-gi" data-set="gcalIgnore" value="${esc(S.gcalIgnore)}" placeholder="e.g. Lunch, Drive to work, Drive Home"><p class="help">Separate with commas. Useful when an event is already in your routine.</p></div>
@@ -2312,7 +2346,7 @@ document.addEventListener('change',e=>{
   const S=state.settings,k=el.dataset.set;
   if(el.type==='checkbox')S[k]=el.checked;else if(el.dataset.num)S[k]=Number(el.value);else S[k]=el.value;
   if(k==='gcalIgnore'&&gcalRaw)gcal.events=parseGcal(gcalRaw);
-  if(k==='gcal'){if(S.gcal&&!gcal.mcp)initGcal();if(!S.gcal)gcal.events=[];}
+  if(k==='gcal'){if(S.gcal&&!gcal.mcp)initGcal();gcal.events=S.gcal&&gcalRaw?parseGcal(gcalRaw):[];}
   save();refresh({diff:true,diffMsg:'Saved'});
 });
 

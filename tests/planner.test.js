@@ -189,6 +189,41 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     await p.evaluate(()=>{window.no='declined';return saveBackup()});assert.equal(await p.evaluate(()=>state.lastBackup),undefined);
     await p.evaluate(()=>{window.no='unavailable';return saveBackup()});assert.equal(await p.evaluate(()=>readBackup($('#bk-out').value).state.tasks.length),2);
     await p.evaluate(()=>{closeSheet();window.no='';return saveBackup()});assert.ok(await p.evaluate(()=>state.lastBackup>0&&readBackup(sent[2].data).state.tasks.length===2))});
+  // ---- Google Calendar ----
+  // a stand-in connector: `data` maps a stretch's start day to its pages, or to an error code
+  const cal=(p,data)=>p.evaluate(async data=>{
+    window.calls=[];window.watches=[];window.data=data;
+    const read=i=>{const v=window.data[i.startTime.slice(0,10)]||[[]];if(typeof v==='string')throw{code:v};const n=+(i.pageToken||0);
+      return{payload:{events:v[n].map(([id,a,b])=>({id,summary:id,start:{dateTime:a},end:{dateTime:b}})),...(v[n+1]?{nextPageToken:String(n+1)}:{})}}};
+    window.claude={use:async()=>({watchTool:(s,t,i,h)=>{const go=()=>{let r;try{r=read(i)}catch(e){h({type:'error',error:e});return}h({type:'data',result:r})};watches.push(go);setTimeout(go,0)},
+      callTool:async(s,t,i)=>{calls.push(i);if(window.pageFail)throw{code:'upstream_error'};return read(i)}})};
+    await initGcal()},data);
+  const settle=async p=>{for(let i=0;i<3;i++){await p.clock.runFor(50);await p.evaluate(()=>Promise.resolve())}};
+  const gc=(o={})=>base([T('far',2,{startDate:'2027-02-14',deadline:'2027-02-20T22:00'})],{settings:{gcal:true},...o});
+  const D1='2027-01-01',D2='2027-01-31',D3='2027-03-02',D4='2027-04-01';
+  run('events months ahead are kept free',gc(),async(p,ch)=>{
+    assert.equal((await ch('far'))[0],'2027-02-14 08:00-08:25');
+    await cal(p,{[D2]:[[['party','2027-02-14T08:00:00Z','2027-02-14T12:00:00Z']]]});await settle(p);
+    assert.equal((await ch('far'))[0],'2027-02-14 12:00-12:25');assert.equal(await p.evaluate(()=>watches.length),4);assert.match(await p.evaluate(()=>gcalStatusText()),/1 event in the next 4 months/)});
+  run('stretches join up across the clock change, and shared events count once',gc(),async p=>{
+    const x=['late','2027-01-30T22:00:00Z','2027-01-31T02:00:00Z'];await cal(p,{[D1]:[[x]],[D2]:[[x]]});await settle(p);
+    assert.deepStrictEqual(await p.evaluate(()=>gcal.parts.map(q=>[q.input.startTime,q.input.endTime])),[[D1,D2],[D2,D3],[D3,D4],[D4,'2027-05-01']].map(q=>q.map(d=>d+'T00:00:00')));
+    assert.deepStrictEqual(await p.evaluate(()=>gcal.events.map(e=>[e.date,e.s,e.e])),[['2027-01-30',1320,1440],['2027-01-31',0,120]])});
+  run('a very busy month is read page by page',gc(),async p=>{
+    await cal(p,{[D1]:[[['a','2027-01-05T09:00:00Z','2027-01-05T10:00:00Z']],[['b','2027-01-06T09:00:00Z','2027-01-06T10:00:00Z']],[['c','2027-01-07T09:00:00Z','2027-01-07T10:00:00Z']]]});await settle(p);
+    assert.deepStrictEqual(await p.evaluate(()=>gcal.events.map(e=>e.label)),['a','b','c']);assert.equal(await p.evaluate(()=>gcalReach().all),true)});
+  run('gaps are admitted, not hidden',gc(),async p=>{
+    await cal(p,{[D1]:[[['a','2027-01-05T09:00:00Z','2027-01-05T10:00:00Z']]],[D3]:'server_unavailable'});await settle(p);
+    assert.match(await p.evaluate(()=>gcalStatusText()),/1 event · only read as far as Mon 1 Mar/);
+    await p.evaluate(D3=>{delete data[D3];watches.forEach(w=>w())},D3);await settle(p);assert.match(await p.evaluate(()=>gcalStatusText()),/next 4 months/);
+    await p.evaluate(D1=>{data[D1]=[[],[]];window.pageFail=true;watches[0]()},D1);await settle(p);assert.match(await p.evaluate(()=>gcalStatusText()),/some events couldn’t be read/)});
+  run('without permission only one request is made, and lost access clears the events',gc(),async p=>{
+    await cal(p,{[D1]:'approval_required'});await settle(p);assert.deepStrictEqual(await p.evaluate(()=>[watches.length,gcal.status]),[1,'approval_required']);
+    await p.evaluate(D1=>{data[D1]=[[['a','2027-01-05T09:00:00Z','2027-01-05T10:00:00Z']]];return gcalConnect()},D1);await settle(p);assert.deepStrictEqual(await p.evaluate(()=>[watches.length,gcal.events.length]),[4,1]);
+    await p.evaluate(D3=>{data[D3]='needs_reauth';watches[2]()},D3);assert.deepStrictEqual(await p.evaluate(()=>[gcal.events.length,gcal.status]),[0,'needs_reauth'])});
+  run('turning calendar blocking off sticks, and on brings events straight back',gc(),async p=>{
+    await cal(p,{[D1]:[[['a','2027-01-05T09:00:00Z','2027-01-05T10:00:00Z']]]});await settle(p);await p.evaluate(()=>go('routine'));const box=p.locator('[data-set="gcal"]'),n=()=>p.evaluate(()=>gcal.events.length);
+    await box.uncheck();await p.evaluate(()=>watches.forEach(w=>w()));await settle(p);assert.equal(await n(),0);await box.check();assert.equal(await n(),1)});
   await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
