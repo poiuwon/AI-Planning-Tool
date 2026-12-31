@@ -89,6 +89,24 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     const today=()=>p.evaluate(()=>sched.chunks.filter(c=>c.taskId==='b'&&c.key==='2027-01-01').length);
     await p.evaluate(()=>startTimer('a'));assert.equal(await today(),2);await p.evaluate(()=>finishSession(180));assert.equal(await today(),2)});
 
+  run('part done keeps only the time left, counts the rest, and can be undone',plan([...slip(),T('p1',4,{...past,done:1,deadline:'2026-12-30T22:30',projectId:'P'})]),async p=>{
+    const was=await p.evaluate(()=>JSON.stringify(state.tasks));await p.locator('[data-act="catch-up"]').click();const row=p.locator('[data-cu="p1"]');
+    assert.equal(await row.locator('.cu-part').isVisible(),false);await row.locator('[data-v="part"]').click();assert.equal(await row.locator('input').inputValue(),'45');
+    await row.locator('[data-left="30"]').click();assert.equal(await row.locator('input').inputValue(),'30');assert.equal(await p.evaluate(()=>JSON.stringify(state.tasks)),was);
+    await row.locator('input').fill('25');await p.locator('#cu-go').click();
+    assert.deepStrictEqual(await p.evaluate(()=>{const t=task('p1');return[t.chunks,t.done,leftMins(t),t.completed,sched.chunks.filter(c=>c.taskId==='p1').length,overdueTasks().length]}),[4,3,25,false,1,0]);
+    await p.locator('#toast button').click();assert.equal(await p.evaluate(()=>JSON.stringify(state.tasks)),was)});
+  run('part done marks earlier tasks done but never overrides an answer',plan(slip()),async p=>{
+    await p.locator('[data-act="catch-up"]').click();const on=id=>p.locator(`[data-cu="${id}"] [data-v][aria-pressed="true"]`).getAttribute('data-v');
+    await p.locator('[data-cu="a2"] [data-v="part"]').click();assert.deepStrictEqual([await on('a1'),await on('a2'),await on('a3')],['done','part','todo']);
+    await p.locator('[data-cu="a3"] [data-v="done"]').click();assert.deepStrictEqual([await on('a1'),await on('a2'),await on('a3')],['done','part','done']);
+    await p.locator('[data-cu-all]').first().click();assert.equal(await on('a2'),'done')});
+  run('part done needs a sensible time, and allows longer than planned or a block',plan([...slip(),T('bk',6,{...past,block:true,deadline:'2026-12-30T22:30'})]),async p=>{
+    await p.locator('[data-act="catch-up"]').click();const row=id=>p.locator(`[data-cu="${id}"]`);await row('a1').locator('[data-v="part"]').click();
+    for(const v of ['','0','-5']){await row('a1').locator('input').fill(v);assert.equal(await p.locator('#cu-go').isDisabled(),true)}
+    await row('a1').locator('input').fill('100');await row('bk').locator('[data-v="part"]').click();await row('bk').locator('input').fill('60');await p.locator('#cu-go').click();
+    assert.deepStrictEqual(await p.evaluate(()=>[leftMins(task('a1')),task('a1').done,leftMins(task('bk')),sched.chunks.filter(c=>c.taskId==='bk').map(c=>c.len)]),[100,0,60,[60]])});
+
   // ---- study times ----
   const days=c=>[...new Set(c.map(x=>x.slice(0,10)))];
   const evening=[E('2027-01-01','08:00','21:00')]; // two sessions left on Friday night

@@ -154,6 +154,9 @@ main{padding:18px max(16px,env(safe-area-inset-right)) 110px max(16px,env(safe-a
 .cu-g{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:32px}
 .cu-row{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .cu-row.off .cu-t{color:var(--muted);text-decoration:line-through}
+.cu-part{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.cu-part[hidden]{display:none}
+.cu-part input{width:84px;min-height:40px;padding:6px 10px}
 .cu-t{font-size:14px;font-weight:600;line-height:1.35}
 @media(max-width:520px){.cu-row{grid-template-columns:1fr;gap:8px}}
 .tnote{font-size:13px;color:var(--muted);margin-top:4px;font-style:italic}
@@ -1354,12 +1357,16 @@ function dropTasks(ids){
   state.pins=state.pins.filter(p=>!ids.has(p.taskId));
   if(state.timer&&ids.has(state.timer.taskId))state.timer=null;
 }
-/* Works out the catch-up plan on a copy: nothing is saved. choices = {taskId:'done'|'drop'}, anything else is still to do. */
+function setPartDone(t,mins){
+  const left=mins/(t.block?UNIT:25);
+  if(t.done+left>t.chunks)t.chunks=t.done+left;else t.done=t.chunks-left; // the rest counts as progress, unless it needs longer than planned
+}
+/* Works out the catch-up plan on a copy: nothing is saved. choices = {taskId:'done'|'drop'|{left:minutes}}, anything else is still to do. */
 function planCatchup(choices,cap){
   const real=state;state=JSON.parse(JSON.stringify(real));
   try{
     const late=new Set(overdueTasks().map(t=>t.id)),moved=new Set();
-    late.forEach(id=>{if(choices[id]==='done')completeTask(task(id))});
+    late.forEach(id=>{if(choices[id]==='done')completeTask(task(id));else if(choices[id]&&choices[id].left>0)setPartDone(task(id),choices[id].left)});
     dropTasks(new Set([...late].filter(id=>choices[id]==='drop')));
     state.settings.dailyCap=cap;
     // Give each slipped task the day it is really planned for. New dates can reorder the plan, so repeat until it settles.
@@ -1394,18 +1401,23 @@ function openCatchupSheet(){
   const choices={},listed=new Set(list.map(t=>t.id));let cap=state.settings.dailyCap;
   const caps=[...new Set([4,6,8,10,cap])].sort((a,b)=>a-b);
   const groups=[];list.forEach(t=>{const p=t.projectId&&proj(t.projectId)||null;let g=groups.find(x=>x.p===p);if(!g)groups.push(g={p,ts:[]});g.ts.push(t)});
-  const segs=[['todo','To do'],['done','Done'],['drop','Drop']];
+  const segs=[['todo','To do'],['part','Part'],['done','Done'],['drop','Drop']];
+  const guess=t=>Math.max(5,Math.min(Math.round(leftMins(t)/30)*15,240)); // about half
+  const partRow=t=>{const o=[15,30,60,90,120].filter(m=>m<leftMins(t)).slice(0,4);
+    return `<div class="cu-part" hidden><label for="cu-l-${t.id}">Minutes left</label><input id="cu-l-${t.id}" type="number" inputmode="numeric" min="1" max="4800" class="mono" value="${guess(t)}">${o.map(m=>`<button type="button" class="chip" data-left="${m}">${dur(m)}</button>`).join('')}</div>`};
   openSheet(`${sheetHead('Catch up')}<div class="form" id="cu">
     <p style="margin:0">${list.length} task${list.length===1?' has':'s have'} slipped past ${list.length===1?'its':'their'} day. Say what you’ve already done, pick a pace, and the rest gets new days in one go.</p>
     ${groups.map((g,i)=>`<div class="field"><div class="cu-g"><span class="lbl">${g.p?`<span class="ptag" style="--pj:${g.p.color}">${esc(projTag(g.p))}</span>${esc(g.p.name)}`:'Other'} · ${g.ts.length}</span>${g.ts.length>1?`<button type="button" class="btn ghost sm" data-cu-all="${i}">All done</button>`:''}</div>
-      ${g.ts.map(t=>`<div class="cu-row" data-cu="${t.id}"><div><div class="cu-t">${esc(t.title)}</div><div class="help">Was ${fmtDay(parseDT(t.deadline))} · ${dur(leftMins(t))} left</div></div><div class="seg" role="group" aria-label="${esc(t.title)}">${segs.map(([k,l])=>`<button type="button" data-v="${k}" aria-pressed="${k==='todo'}">${l}</button>`).join('')}</div></div>`).join('')}</div>`).join('')}
-    <p class="help">Marking a task done also marks the earlier ones it depends on. Drop removes it from your plan. Part done? Leave it as To do and change its time left afterwards.</p>
+      ${g.ts.map(t=>`<div class="cu-row" data-cu="${t.id}"><div><div class="cu-t">${esc(t.title)}</div><div class="help">Was ${fmtDay(parseDT(t.deadline))} · ${dur(leftMins(t))} left</div></div><div class="seg" role="group" aria-label="${esc(t.title)}">${segs.map(([k,l])=>`<button type="button" data-v="${k}" aria-pressed="${k==='todo'}">${l}</button>`).join('')}</div>${partRow(t)}</div>`).join('')}</div>`).join('')}
+    <p class="help">Marking a task done or part done also marks the earlier ones it depends on as done. Drop removes it from your plan.</p>
     <div class="field"><span class="lbl">Most personal sessions in one day</span><div class="chips" id="cu-cap">${caps.map(n=>`<button type="button" class="chip" data-cap="${n}" aria-pressed="${n===cap}">${n} · ${dur(n*25)}</button>`).join('')}</div></div>
     <div id="cu-out" class="prev" aria-live="polite"></div>
     <div class="sheet-f"><button type="button" class="btn ghost" data-act="close">Not now</button><button type="button" class="btn primary" id="cu-go">Replan</button></div></div>`,root=>{
     const draw=()=>{
-      $$('[data-cu]',root).forEach(el=>{const v=choices[el.dataset.cu]||'todo';el.classList.toggle('off',v!=='todo');$$('[data-v]',el).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))});
+      $$('[data-cu]',root).forEach(el=>{const c=choices[el.dataset.cu]||'todo',v=c.left===undefined?c:'part',pt=$('.cu-part',el);el.classList.toggle('off',v==='done'||v==='drop');pt.hidden=v!=='part';if(v==='part')$$('[data-left]',pt).forEach(b=>b.setAttribute('aria-pressed',+b.dataset.left===c.left));$$('[data-v]',el).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))});
       $$('[data-cap]',root).forEach(b=>b.setAttribute('aria-pressed',+b.dataset.cap===cap));
+      const missing=Object.values(choices).some(c=>c.left===0);$('#cu-go').disabled=missing;
+      if(missing){$('#cu-out').innerHTML=checkRow('med','Enter the minutes left','Use a whole number, or choose Done if it’s finished');return}
       const r=planCatchup(choices,cap),row=checkRow;
       let h=r.left?r.clears?row('accent',`Overdue work done by ${fmtDay(r.clears)}`,`About ${fmtN(r.perDay)} sessions a day until then. ${r.moved} task${r.moved===1?' gets':'s get'} a new target day${dayKey(r.settles)>dayKey(r.clears)&&!r.exams.some(x=>x.over)?`, and you’re back on your original dates after ${fmtDay(r.settles)}`:''}`):row('high','No free time to catch up',`Nothing fits in the next ${r.horizon} days`):row('ok','Nothing left to catch up',r.moved?`${r.moved} later task${r.moved===1?' gets':'s get'} a new target day`:'Your plan carries on as it was');
       h+=examRows(r.exams,'Try more sessions a day, or drop something');
@@ -1413,10 +1425,15 @@ function openCatchupSheet(){
       if(cap!==state.settings.dailyCap)h+=`<p class="help">This also changes your daily limit from ${state.settings.dailyCap} to ${cap}. You can change it back in Routine.</p>`;
       $('#cu-out').innerHTML=h;
     };
-    const markDone=id=>{if(!listed.has(id)||choices[id]==='done')return;choices[id]='done';(task(id)?.blockers||[]).forEach(b=>{if(choices[b]!=='drop')markDone(b)})};
+    const markDone=id=>{if(!listed.has(id)||choices[id]==='done')return;choices[id]='done';before(id)};
+    // anything you've already answered for an earlier task stands
+    const before=id=>(task(id)?.blockers||[]).forEach(b=>{if(choices[b]!=='drop'&&!(choices[b]&&choices[b].left!==undefined))markDone(b)});
+    const readLeft=el=>{const n=Math.round(+$('input',el).value);choices[el.dataset.cu]={left:n>0&&n<=4800?n:0}};
+    root.querySelector('#cu').addEventListener('input',e=>{const el=e.target.closest('[data-cu]');if(el){readLeft(el);draw()}});
     root.querySelector('#cu').addEventListener('click',e=>{
-      const v=e.target.closest('[data-cu] [data-v]'),all=e.target.closest('[data-cu-all]'),c=e.target.closest('[data-cap]');
-      if(v){const id=v.closest('[data-cu]').dataset.cu;if(v.dataset.v==='done')markDone(id);else choices[id]=v.dataset.v}
+      const v=e.target.closest('[data-cu] [data-v]'),lf=e.target.closest('[data-left]'),all=e.target.closest('[data-cu-all]'),c=e.target.closest('[data-cap]');
+      if(v){const id=v.closest('[data-cu]').dataset.cu;if(v.dataset.v==='done')markDone(id);else if(v.dataset.v==='part'){readLeft(v.closest('[data-cu]'));before(id)}else choices[id]=v.dataset.v}
+      else if(lf){const el=lf.closest('[data-cu]');$('input',el).value=lf.dataset.left;readLeft(el)}
       else if(all)groups[+all.dataset.cuAll].ts.forEach(t=>markDone(t.id));
       else if(c)cap=+c.dataset.cap;
       else{if(e.target.closest('#cu-go'))applyCatchup(choices,cap);return}
