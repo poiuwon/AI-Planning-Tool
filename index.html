@@ -423,7 +423,7 @@ function baseHabits(){
     {id:uid(),label:'Gym',perWeek:4,dur:90,days:[1,2,3,4,5,6,0],windows:['05:00-07:15','20:30-22:30','07:30-13:30']}
   ];
 }
-const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true};
+const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true,together:true,studyEnd:'',restDays:[]};
 function seed(){
   const tasks=myTasks();const j=tasks.find(t=>t.study);const af=af4Project(j.id);
   return {v:6,pristine:true,updatedAt:0,settings:{...DEFAULT_SETTINGS},routine:baseRoutine(),events:[],projects:[af.project],tasks:[...tasks,...af.tasks],
@@ -436,6 +436,7 @@ const BLOCK_RE=/\bunbroken\b|\b(do not|don[’']t) split\b|\bin one go\b/i;
 function inferBlock(t){if(t.block==null&&!t.completed&&BLOCK_RE.test((t.title||'')+' '+(t.note||'')))t.block=true}
 function migrate(s){
   s.settings={...DEFAULT_SETTINGS,...(s.settings||{})};
+  s.settings.restDays=Array.isArray(s.settings.restDays)?[...s.settings.restDays]:[];
   for(const key of ['routine','events','projects','tasks','log','habits','habitLog','pins','estLog','history','skips','gcalHidden']) if(!Array.isArray(s[key])) s[key]=[];
   for(const key of ['plans','reviewed','chasePrompted']) if(!s[key]||typeof s[key]!=='object'||Array.isArray(s[key])) s[key]={};
   s.tasks.forEach(t=>{t.blockers=t.blockers||[];t.done=t.done||0;t.context=t.context||'personal';if(t.est==null)t.est=t.chunks});
@@ -742,6 +743,7 @@ function buildSchedule(){
     const d=addDays(today,i),key=dayKey(d),dow=d.getDay(),we=dow===0||dow===6;
     const wake=toMin(we?S.wakeWe:S.wakeWd);let sleep=toMin(we?S.sleepWe:S.sleepWd);if(sleep<=wake)sleep=1440;
     const blocks=[...baseBlocks(key,dow),...habits.filter(h=>h.key===key).map(h=>({s:h.s,e:h.e,kind:'busy'})),...chases.filter(c=>c.key===key).map(c=>({s:c.s,e:c.e,kind:'busy'})),...(pinBlocks[key]||[])];
+    const rest=S.restDays.includes(dow),latest=S.studyEnd?toMin(S.studyEnd):1440; // personal time only; pins still win
     const arr=[];
     for(let m=Math.ceil(wake/UNIT)*UNIT;m+S.focus<=sleep;m+=UNIT){
       const s=m,fe=m+S.focus;let kind='free';
@@ -750,10 +752,11 @@ function buildSchedule(){
         if(blocks.some(b=>b.kind==='work'&&b.s<=s&&b.e>=fe))kind='work';
         else if(blocks.some(b=>b.kind==='work'&&b.s<fe&&b.e>s))kind='busy';
       }
+      if(kind==='free'&&(rest||fe>latest))kind='busy';
       if(kind==='busy')continue;
       const t=at(key,s).getTime();if(t<reserve)continue;
       arr.push({key,day:i,s,e:m+UNIT,t,kind,peak:S.peak.some(p=>PEAKS[p]&&s>=PEAKS[p].w[0]&&s<PEAKS[p].w[1]),fill:null,
-        solid:s+UNIT<=sleep&&!blocks.some(b=>b.kind!=='work'&&b.s<s+UNIT&&b.e>s)&&(kind==='work'?blocks.some(b=>b.kind==='work'&&b.s<=s&&b.e>=s+UNIT):!blocks.some(b=>b.kind==='work'&&b.s<s+UNIT&&b.e>s))});
+        solid:s+UNIT<=(kind==='free'?Math.min(sleep,latest):sleep)&&!blocks.some(b=>b.kind!=='work'&&b.s<s+UNIT&&b.e>s)&&(kind==='work'?blocks.some(b=>b.kind==='work'&&b.s<=s&&b.e>=s+UNIT):!blocks.some(b=>b.kind==='work'&&b.s<s+UNIT&&b.e>s))});
     }
     arr.forEach((u,j)=>{u.prev=arr[j-1]&&arr[j-1].e===u.s?arr[j-1]:null;u.next=arr[j+1]&&arr[j+1].s===u.e?arr[j+1]:null});
     days.push({key,count:{personal:0,work:0}});units.push(...arr);
@@ -769,7 +772,8 @@ function buildSchedule(){
   const rank=t=>{let r=PRI[t.priority]?.r??1;if(S.urgentFirst&&dlv(t)-now<48*36e5)r-=3;return r};
   active.sort((a,b)=>rank(a)-rank(b)||dlv(a)-dlv(b)||a.created-b.created);
   // the run of n free slots starting at u, or null if anything interrupts it
-  const runFrom=(u,n,ctx)=>{const out=[];for(let x=u;out.length<n;x=x.next){if(!x||x.fill||x.kind!==ctx||!x.solid)return null;out.push(x)}return out};
+  const runFrom=(u,n,ctx,solid=true)=>{const out=[];for(let x=u;out.length<n;x=x.next){if(!x||x.fill||x.kind!==ctx||(solid&&!x.solid))return null;out.push(x)}return out};
+  const SHORT=4,DAY=864e5; // tasks up to this many sessions are kept in one sitting where that costs a day at most
   const info={},raw=[],visiting=new Set();
   function place(t){
     if(info[t.id])return info[t.id];
@@ -791,40 +795,73 @@ function buildSchedule(){
     else{
       const pen=PRI[t.priority]?.pen??60,ctx=t.context==='work'?'work':'free',ck=t.context==='work'?'work':'personal',cap=(t.context==='work'||t.nocap)?99:S.dailyCap;
       let min=earliest;
-      if(t.block&&need){
+      const slotCost=u=>u.peak?(t.priority==='low'?20:0):pen;
+      const overDl=u=>u.t+F>dl;
+      // cheapest unbroken run of `need` slots
+      const findRun=solid=>{
         let best=null,bc=Infinity;
         for(const u of units){
           if(u.t<min)continue;
           const base=(u.t-now)/6e4;if(base>bc)break;
-          const cnt=days[u.day].count[ck];if(cnt&&cnt+need>cap)continue; // a block bigger than the daily cap gets a day to itself
-          const run=runFrom(u,need,ctx);if(!run)continue;
-          let c=base+run.reduce((a,x)=>a+(x.peak?(t.priority==='low'?20:0):pen),0)/need;
-          if(u.t+need*UNIT*6e4>dl&&!t.soft)c+=1e7;
+          const cnt=days[u.day].count[ck];if((cnt||!t.block)&&cnt+need>cap)continue; // a block bigger than the daily cap gets a day to itself
+          const run=runFrom(u,need,ctx,solid);if(!run)continue;
+          let c=base+run.reduce((a,x)=>a+slotCost(x),0)/need;
+          if(u.t+(need-1)*UNIT*6e4+(solid?UNIT*6e4:F)>dl&&!t.soft)c+=1e7;
           if(c<bc){bc=c;best=run}
         }
+        return best;
+      };
+      // session by session, each in the cheapest slot after the last (books the slots as it goes)
+      const findSplit=()=>{
+        const got=[];
+        for(let k=0;k<need;k++){
+          let best=null,bc=Infinity;
+          for(const u of units){
+            if(u.t<min)continue;
+            const base=(u.t-now)/6e4;if(base>bc)break;
+            if(u.fill||u.kind!==ctx)continue;
+            if(days[u.day].count[ck]>=cap)continue;
+            if(!runOk(u))continue;
+            let c=base+slotCost(u);
+            if(overDl(u)&&!t.soft)c+=1e7;
+            if(c<bc){bc=c;best=u}
+          }
+          if(!best)break;
+          best.fill=t.id;if(!t.nocap)days[best.day].count[ck]++;
+          got.push(best);min=best.t+UNIT*6e4;
+        }
+        return got;
+      };
+      const book=(us,on)=>us.forEach(u=>{u.fill=on?t.id:null;if(!t.nocap)days[u.day].count[ck]+=on?1:-1});
+      if(t.block&&need){
+        const best=findRun(true);
         if(!best)res.unplaced=need;
         else{
-          best.forEach(u=>u.fill=t.id);if(!t.nocap)days[best[0].day].count[ck]+=need;
+          book(best,true);
           const u=best[0],end=u.t+need*UNIT*6e4;
           raw.push({taskId:t.id,key:u.key,s:u.s,n:need,len:need*UNIT,start:u.t,end,late:end>dl&&!t.soft,over:end>dl});
         }
-      } else
-      for(let k=0;k<need;k++){
-        let best=null,bc=Infinity;
-        for(const u of units){
-          if(u.t<min)continue;
-          const base=(u.t-now)/6e4;if(base>bc)break;
-          if(u.fill||u.kind!==ctx)continue;
-          if(days[u.day].count[ck]>=cap)continue;
-          if(!runOk(u))continue;
-          let c=base+(u.peak?(t.priority==='low'?20:0):pen);
-          if(u.t+F>dl&&!t.soft)c+=1e7;
-          if(c<bc){bc=c;best=u}
+      } else if(need){
+        const from=min;let got=findSplit();
+        const isRun=us=>us.every((u,k)=>!k||us[k-1].next===u),sameDay=us=>us.every(u=>u.day===us[0].day);
+        if(S.together&&got.length===need&&need>1&&need<=SHORT&&need<=S.longAfter&&!isRun(got)){
+          book(got,false);min=from;
+          const last=got[need-1],ok=us=>us&&us[need-1].t<=last.t+DAY&&(overDl(last)||!overDl(us[need-1]))&&(!sameDay(got)||us[0].day===got[0].day)&&us.every(runOk);
+          let alt=findRun(false);
+          if(!ok(alt)){
+            // no single sitting soon enough: at least keep it within one day rather than run overnight
+            alt=null;
+            if(!sameDay(got))for(let d=got[0].day;d<days.length&&!alt;d++){
+              if(days[d].count[ck]+need>cap)continue;
+              const us=units.filter(u=>u.day===d&&u.t>=min&&!u.fill&&u.kind===ctx).slice(0,need);
+              if(us.length===need){if(us[need-1].t>last.t+DAY)break;if(ok(us))alt=us}
+            }
+          }
+          if(alt)got=alt;
+          book(got,true);
         }
-        if(!best){res.unplaced=need-k;break}
-        best.fill=t.id;if(!t.nocap)days[best.day].count[ck]++;
-        raw.push({taskId:t.id,key:best.key,s:best.s,n:1,len:S.focus,start:best.t,end:best.t+F,late:best.t+F>dl&&!t.soft,over:best.t+F>dl});
-        min=best.t+UNIT*6e4;
+        res.unplaced=need-got.length;
+        got.forEach(u=>raw.push({taskId:t.id,key:u.key,s:u.s,n:1,len:S.focus,start:u.t,end:u.t+F,late:overDl(u)&&!t.soft,over:overDl(u)}));
       }
     }
     const mine=raw.filter(c=>c.taskId===t.id);
@@ -1286,6 +1323,18 @@ function overdueTasks(){
   return state.tasks.filter(t=>!t.completed&&!t.hold&&t.context!=='work'&&t.deadline&&parseDT(t.deadline)<today&&!(T&&T.phase==='focus'&&T.taskId===t.id))
     .sort((a,b)=>parseDT(a.deadline)-parseDT(b.deadline)||a.created-b.created);
 }
+/* For each project with a deadline ahead: does its remaining work fit before it? */
+function examCheck(sch){
+  return state.projects.filter(p=>p.deadline&&!p.completed&&parseDT(p.deadline)>new Date()).map(p=>{
+    const ts=state.tasks.filter(t=>t.projectId===p.id&&!t.completed&&!t.hold),ids=new Set(ts.map(t=>t.id)),dl=parseDT(p.deadline).getTime();
+    const over=ts.filter(t=>!sch.info[t.id]||sch.info[t.id].unplaced||sch.chunks.some(c=>c.taskId===t.id&&c.end>dl)).length;
+    return{p,n:ts.length,over,end:Math.max(0,...sch.chunks.filter(c=>ids.has(c.taskId)).map(c=>c.end)),dl}}).filter(x=>x.n);
+}
+const checkRow=(c,a,b)=>`<div class="prow" style="--pc:var(--${c})"><div><div style="font-weight:600">${a}</div><div class="muted" style="font-size:13px;margin-top:2px">${b}</div></div></div>`;
+function examRows(exams,fix){
+  return exams.map(x=>{const nm=esc(x.p.name),d=x.end?Math.round((startOfDay(x.dl)-startOfDay(x.end))/864e5):0;
+    return x.over?checkRow('high',`${nm}: ${x.over} task${x.over===1?'':'s'} won’t be finished in time`,`Deadline ${fmtDay(x.dl)}. ${fix}`):checkRow('ok',`${nm}: all done before ${fmtDay(x.dl)}`,x.end?`Last session ${fmtDay(x.end)}${d>0?`, ${d} day${d===1?'':'s'} before`:', the same day'}`:'Nothing left to plan')}).join('');
+}
 function dropTasks(ids){
   state.tasks=state.tasks.filter(t=>!ids.has(t.id));
   state.tasks.forEach(t=>t.blockers=(t.blockers||[]).filter(b=>!ids.has(b)));
@@ -1320,10 +1369,7 @@ function planCatchup(choices,cap){
     const open=t=>t&&!t.completed&&!t.hold,left=[...late].map(task).filter(open);
     const lastEnd=ts=>Math.max(0,...sch.chunks.filter(c=>ts.has(c.taskId)).map(c=>c.end));
     const clears=lastEnd(new Set(left.map(t=>t.id)));
-    const exams=state.projects.filter(p=>p.deadline&&!p.completed&&parseDT(p.deadline)>new Date()).map(p=>{
-      const ts=state.tasks.filter(t=>t.projectId===p.id&&open(t)),ids=new Set(ts.map(t=>t.id)),dl=parseDT(p.deadline).getTime();
-      const over=ts.filter(t=>sch.info[t.id].unplaced||sch.chunks.some(c=>c.taskId===t.id&&c.end>dl)).length;
-      return{p,n:ts.length,over,end:lastEnd(ids),dl}}).filter(x=>x.n);
+    const exams=examCheck(sch);
     const examIds=new Set(exams.map(x=>x.p.id));
     const wontFit=state.tasks.filter(t=>open(t)&&t.context!=='work'&&!examIds.has(t.projectId)&&sch.info[t.id].unplaced).length;
     const until=clears?dayDiff(clears)+1:0,personal=sch.chunks.filter(c=>c.start<=clears&&task(c.taskId).context!=='work');
@@ -1347,10 +1393,9 @@ function openCatchupSheet(){
     const draw=()=>{
       $$('[data-cu]',root).forEach(el=>{const v=choices[el.dataset.cu]||'todo';el.classList.toggle('off',v!=='todo');$$('[data-v]',el).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))});
       $$('[data-cap]',root).forEach(b=>b.setAttribute('aria-pressed',+b.dataset.cap===cap));
-      const r=planCatchup(choices,cap),row=(c,a,b)=>`<div class="prow" style="--pc:var(--${c})"><div><div style="font-weight:600">${a}</div><div class="muted" style="font-size:13px;margin-top:2px">${b}</div></div></div>`;
+      const r=planCatchup(choices,cap),row=checkRow;
       let h=r.left?r.clears?row('accent',`Overdue work done by ${fmtDay(r.clears)}`,`About ${fmtN(r.perDay)} sessions a day until then. ${r.moved} task${r.moved===1?' gets':'s get'} a new target day${dayKey(r.settles)>dayKey(r.clears)&&!r.exams.some(x=>x.over)?`, and you’re back on your original dates after ${fmtDay(r.settles)}`:''}`):row('high','No free time to catch up',`Nothing fits in the next ${r.horizon} days`):row('ok','Nothing left to catch up',r.moved?`${r.moved} later task${r.moved===1?' gets':'s get'} a new target day`:'Your plan carries on as it was');
-      r.exams.forEach(x=>{const nm=esc(x.p.name),d=Math.round((startOfDay(x.dl)-startOfDay(x.end))/864e5);
-        h+=x.over?row('high',`${nm}: ${x.over} task${x.over===1?'':'s'} won’t be finished in time`,`Deadline ${fmtDay(x.dl)}. Try more sessions a day, or drop something`):row('ok',`${nm}: all done before ${fmtDay(x.dl)}`,`Last session ${fmtDay(x.end)}${d>0?`, ${d} day${d===1?'':'s'} before`:', the same day'}`)});
+      h+=examRows(r.exams,'Try more sessions a day, or drop something');
       if(r.wontFit)h+=row('med',`${r.wontFit} other task${r.wontFit===1?' doesn’t':'s don’t'} fit in the next ${r.horizon} days`,'They stay on your list and are planned when there’s room');
       if(cap!==state.settings.dailyCap)h+=`<p class="help">This also changes your daily limit from ${state.settings.dailyCap} to ${cap}. You can change it back in Routine.</p>`;
       $('#cu-out').innerHTML=h;
@@ -1517,6 +1562,13 @@ function renderRoutine(){
       <h3 style="margin-top:6px">When you focus best</h3>
       <div class="chips">${Object.entries(PEAKS).map(([k,p])=>`<button class="chip" data-act="peak" data-k="${k}" aria-pressed="${S.peak.includes(k)}">${p.label}</button>`).join('')}</div>
       <p class="help">High and medium priority sessions are steered into these hours.</p>
+    </div>
+    <div class="card form">
+      <h3>Study times</h3>
+      <label class="toggle"><input type="checkbox" data-set="together" ${S.together?'checked':''}><span><b>Keep short tasks in one sitting</b><br><span class="help">Tasks of up to 4 sessions aren’t split overnight if one sitting is free within a day.</span></span></label>
+      <div class="field"><label for="s-se">Latest finish for personal sessions</label><select id="s-se" data-set="studyEnd">${[...new Set(['','20:30','21:00','21:30','22:00',S.studyEnd])].map(v=>`<option value="${v}" ${S.studyEnd===v?'selected':''}>${v||'Up to wind-down'}</option>`).join('')}</select></div>
+      <div class="field"><span class="lbl">Rest days</span><div class="chips">${ORDER.map(d=>`<button class="chip" data-act="rest-day" data-d="${d}" aria-pressed="${S.restDays.includes(d)}">${DOW[d]}</button>`).join('')}</div><p class="help">No personal or study sessions are planned on these days. You can still pin one there.</p></div>
+      <div class="prev" id="exam-check" aria-live="polite">${examRows(examCheck(sched),'Allow a later finish, fewer rest days or more sessions a day')}</div>
     </div>
     <div class="card form">
       <div style="display:flex;justify-content:space-between;align-items:center"><h3>Gym and runs</h3><button class="btn sm" data-act="new-habit">+ Add</button></div>
@@ -2009,6 +2061,7 @@ document.addEventListener('click',e=>{
     case 'edit-project':openProjectSheet(proj(id));break;
     case 'del-project':{const p=proj(id);const ids=new Set(state.tasks.filter(t=>t.projectId===id).map(t=>t.id));state.tasks=state.tasks.filter(t=>!ids.has(t.id));state.tasks.forEach(t=>t.blockers=t.blockers.filter(b=>!ids.has(b)));state.projects=state.projects.filter(x=>x.id!==id);save();closeSheet();refresh();toast(`Deleted “${p.name}” and its steps`);break}
     case 'add-step':{const steps=topo(state.tasks.filter(t=>t.projectId===id&&!t.completed));const last=steps[steps.length-1];const p=proj(id);openTaskSheet(null,{projectId:id,priority:last?last.priority:'high',deadline:p.deadline,blockers:last?[last.id]:[],study:last?last.study:false,context:last?last.context:'work'});break}
+    case 'rest-day':{const S=state.settings,d=+a.dataset.d,on=!S.restDays.includes(d);if(on&&S.restDays.length>=6){toast('Keep at least one day for study');break}S.restDays=on?[...S.restDays,d]:S.restDays.filter(x=>x!==d);save();refresh({diff:true,diffMsg:on?`${DOWL[d]} is a rest day`:`${DOWL[d]} is back in use`});break}
     case 'peak':{const S=state.settings,k=a.dataset.k;S.peak=S.peak.includes(k)?S.peak.filter(x=>x!==k):[...S.peak,k];save();refresh();break}
     case 'new-routine':openRoutineSheet(null);break;
     case 'edit-routine':openRoutineSheet(state.routine.find(r=>r.id===id));break;

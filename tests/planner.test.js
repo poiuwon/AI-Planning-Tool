@@ -7,7 +7,8 @@ const base=(tasks,o={})=>({v:6,pristine:false,updatedAt:1,settings:{wakeWd:'08:0
 const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
 (async()=>{
   const b=await chromium.launch();let n=0;
-  const run=async(name,state,fn)=>{
+  const jobs=[],run=(...a)=>jobs.push(a);
+  const exec=async(name,state,fn)=>{
     const c=await b.newContext({viewport:{width:1300,height:900},timezoneId:'Europe/London'}),p=await c.newPage(),errs=[];
     p.on('pageerror',e=>errs.push(e.message));await p.route(/^https?:/,r=>r.abort());
     await p.clock.install({time:new Date(NOW)});
@@ -18,33 +19,33 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     await c.close();
   };
   const fri=[E('2027-01-01','10:00','20:00')]; // Friday has 2h gaps either side
-  await run('a normal task fills small gaps',base([T('a',6)],{events:fri}),async(p,ch)=>assert.equal((await ch('a')).length,6));
-  await run('a block skips gaps that are too short',base([T('a',6,{block:true})],{events:fri}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-11:00']));
-  await run('events that touch the 5-minute gaps break a block',base([T('a',4,{block:true})],{events:[E('2027-01-01','08:55','09:00'),E('2027-01-01','10:30','22:00')]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-10:00']));
-  await run('a block stays inside waking hours',base([T('a',4,{block:true})],{events:[E('2027-01-01','08:00','20:30')]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-10:00']));
-  await run('work blocks do not run through lunch',base([T('a',6,{block:true,context:'work'})],{routine:[{id:'w',label:'Work',kind:'work',days:[5],start:'09:00',end:'17:00'},{id:'l',label:'Lunch',kind:'busy',days:[5],start:'11:30',end:'12:00'}]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-01 12:00-15:00']));
-  await run('the daily cap counts every session in a block',base([T('s',4,{priority:'high'}),T('a',6,{block:true})]),async(p,ch)=>assert.match((await ch('a'))[0],/^2027-01-02/));
-  await run('a block bigger than the cap gets its own day',base([T('a',10,{block:true}),T('z',1)]),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),['2027-01-01 08:00-13:00']);assert.match((await ch('z'))[0],/^2027-01-02/)});
-  await run('a block that never fits is reported, not split',base([T('a',30,{block:true}),T('b',1,{blockers:['a']})]),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),[]);assert.deepStrictEqual(await ch('b'),[]);assert.match(await p.evaluate(()=>statusOf(task('a')).text),/Needs 15h in one go/)});
-  await run('tasks that follow a block start after it ends',base([T('a',6,{block:true}),T('b',1,{blockers:['a']})]),async(p,ch)=>assert.deepStrictEqual(await ch('b'),['2027-01-01 11:00-11:25']));
-  await run('one pin holds the whole block',base([T('a',6,{block:true}),T('b',8)],{pins:[{id:'p',taskId:'a',date:'2027-01-01',s:600}]}),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),['2027-01-01 10:00-13:00']);assert.ok(!(await ch('b')).some(x=>/01-01 1[012]:/.test(x)))});
-  await run('the timer runs for the whole block and completes a study task',base([T('a',6,{block:true,study:true}),T('b',1)]),async(p,ch)=>{
+  run('a normal task fills small gaps',base([T('a',6)],{events:fri}),async(p,ch)=>assert.equal((await ch('a')).length,6));
+  run('a block skips gaps that are too short',base([T('a',6,{block:true})],{events:fri}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-11:00']));
+  run('events that touch the 5-minute gaps break a block',base([T('a',4,{block:true})],{events:[E('2027-01-01','08:55','09:00'),E('2027-01-01','10:30','22:00')]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-10:00']));
+  run('a block stays inside waking hours',base([T('a',4,{block:true})],{events:[E('2027-01-01','08:00','20:30')]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-10:00']));
+  run('work blocks do not run through lunch',base([T('a',6,{block:true,context:'work'})],{routine:[{id:'w',label:'Work',kind:'work',days:[5],start:'09:00',end:'17:00'},{id:'l',label:'Lunch',kind:'busy',days:[5],start:'11:30',end:'12:00'}]}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-01 12:00-15:00']));
+  run('the daily cap counts every session in a block',base([T('s',4,{priority:'high'}),T('a',6,{block:true})]),async(p,ch)=>assert.match((await ch('a'))[0],/^2027-01-02/));
+  run('a block bigger than the cap gets its own day',base([T('a',10,{block:true}),T('z',1)]),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),['2027-01-01 08:00-13:00']);assert.match((await ch('z'))[0],/^2027-01-02/)});
+  run('a block that never fits is reported, not split',base([T('a',30,{block:true}),T('b',1,{blockers:['a']})]),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),[]);assert.deepStrictEqual(await ch('b'),[]);assert.match(await p.evaluate(()=>statusOf(task('a')).text),/Needs 15h in one go/)});
+  run('tasks that follow a block start after it ends',base([T('a',6,{block:true}),T('b',1,{blockers:['a']})]),async(p,ch)=>assert.deepStrictEqual(await ch('b'),['2027-01-01 11:00-11:25']));
+  run('one pin holds the whole block',base([T('a',6,{block:true}),T('b',8)],{pins:[{id:'p',taskId:'a',date:'2027-01-01',s:600}]}),async(p,ch)=>{assert.deepStrictEqual(await ch('a'),['2027-01-01 10:00-13:00']);assert.ok(!(await ch('b')).some(x=>/01-01 1[012]:/.test(x)))});
+  run('the timer runs for the whole block and completes a study task',base([T('a',6,{block:true,study:true}),T('b',1)]),async(p,ch)=>{
     await p.evaluate(()=>startTimer('a'));assert.equal(await p.evaluate(()=>Math.round(focusLeft(state.timer)/6e4)),180);
     assert.deepStrictEqual(await ch('a'),[]);
     await p.clock.fastForward('01:00:00');assert.equal(await p.evaluate(()=>!!state.timer.chimed),false);
     await p.clock.fastForward('02:00:01');await p.clock.runFor(1000);assert.equal(await p.evaluate(()=>state.timer.chimed),true);
     await p.evaluate(()=>finishSession(180));assert.equal(await p.evaluate(()=>task('a').completed),true)});
-  await run('stopping early keeps the remainder in one block',base([T('a',6,{block:true,study:true})]),async(p,ch)=>{await p.evaluate(()=>{startTimer('a');finishSession(60)});const c=await ch('a');assert.equal(c.length,1);assert.equal(await p.evaluate(()=>leftMins(task('a'))),120)});
-  await run('old plans pick up blocks from their notes, once',base([T('a',6,{note:'Unbroken 3-hour block; do not split'}),T('b',2)],{v:5}),async(p)=>{
+  run('stopping early keeps the remainder in one block',base([T('a',6,{block:true,study:true})]),async(p,ch)=>{await p.evaluate(()=>{startTimer('a');finishSession(60)});const c=await ch('a');assert.equal(c.length,1);assert.equal(await p.evaluate(()=>leftMins(task('a'))),120)});
+  run('old plans pick up blocks from their notes, once',base([T('a',6,{note:'Unbroken 3-hour block; do not split'}),T('b',2)],{v:5}),async(p)=>{
     assert.deepStrictEqual(await p.evaluate(()=>state.tasks.map(t=>!!t.block)),[true,false]);
     await p.evaluate(()=>{openTaskSheet(task('a'))});await p.locator('#tf-block').uncheck();await p.locator('#tf button[type=submit]').click();
     // re-load the saved plan directly: file:// storage does not reliably survive a page reload in headless Chromium
     assert.equal(await p.evaluate(()=>migrate(loadLocal()).tasks.find(t=>t.id==='a').block),false)});
-  await run('the task form saves the block setting and note',base([T('a',4)]),async(p,ch)=>{
+  run('the task form saves the block setting and note',base([T('a',4)]),async(p,ch)=>{
     await p.evaluate(()=>go('tasks'));await p.locator('.task').click();await p.locator('#tf-block').check();assert.match(await p.locator('#tf-chh').textContent(),/2h without a break/);
     await p.locator('#tf-note').fill('Quiet room <b>');await p.locator('#tf button[type=submit]').click();
     assert.equal((await ch('a')).length,1);assert.equal(await p.locator('.tnote').textContent(),'Quiet room <b>')});
-  await run('dragging a block moves and pins all of it',base([T('a',4,{block:true})]),async(p,ch)=>{
+  run('dragging a block moves and pins all of it',base([T('a',4,{block:true})]),async(p,ch)=>{
     const el=p.locator('.chunk');await el.scrollIntoViewIfNeeded();const q=await el.boundingBox();await p.mouse.move(q.x+20,q.y+10);await p.mouse.down();await p.mouse.move(q.x+20,q.y+60,{steps:4});await p.mouse.move(q.x+20,q.y+110,{steps:4});await p.mouse.up();
     const c=await ch('a');assert.equal(c.length,1);assert.notEqual(c[0],'2027-01-01 08:00-10:00');assert.equal(await p.evaluate(()=>state.pins.length),1);assert.equal(await p.evaluate(()=>(sched.chunks[0].end-sched.chunks[0].start)/6e4),120)});
 
@@ -59,33 +60,54 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     T('client',2,{context:'work',deadline:'2026-12-30T17:00'})];
   const plan=(tasks,o={})=>({...base(tasks,o),projects:[{id:'P',name:'Exam',color:'#fff',deadline:o.exam||'2027-01-20T09:00'}]});
   const dl=(p,id)=>p.evaluate(id=>task(id)&&task(id).deadline,id);
-  await run('overdue personal tasks share one card; work and future ones stay out',plan(slip()),async p=>{
+  run('overdue personal tasks share one card; work and future ones stay out',plan(slip()),async p=>{
     assert.deepStrictEqual(await p.evaluate(()=>overdueTasks().map(t=>t.id)),['a1','a2','a3']);
     assert.equal(await p.locator('[data-act="catch-up"]').count(),1);assert.equal(await p.locator('#side .alert.wait').count(),1)});
-  await run('previewing changes nothing',plan(slip()),async p=>{
+  run('previewing changes nothing',plan(slip()),async p=>{
     const same=await p.evaluate(()=>{const a=JSON.stringify(state);planCatchup({a1:'done',a2:'drop'},4);return a===JSON.stringify(state)});assert.ok(same)});
-  await run('replanning gives new days, keeps fixed deadlines, and can be undone',plan(slip(),{settings:{dailyCap:4}}),async p=>{
+  run('replanning gives new days, keeps fixed deadlines, and can be undone',plan(slip(),{settings:{dailyCap:4}}),async p=>{
     const before=await p.evaluate(()=>JSON.stringify(state.tasks));
     await p.locator('[data-act="catch-up"]').click();await p.locator('#cu-go').click();
     assert.equal(await p.evaluate(()=>overdueTasks().length),0);assert.equal(await p.evaluate(()=>behindInfo().filter(b=>b.t.id!=='hard').length),0);
     assert.equal(await p.evaluate(()=>state.tasks.filter(t=>t.soft&&sched.info[t.id].over).length),0);
     assert.ok(await dl(p,'later')>'2027-01-01T22:30');assert.equal(await dl(p,'hard'),'2027-01-01T09:00');assert.equal(await dl(p,'client'),'2026-12-30T17:00');
     await p.locator('#toast button').click();assert.equal(await p.evaluate(()=>JSON.stringify(state.tasks)),before)});
-  await run('done marks the tasks before it; drop frees what depended on it',plan(slip()),async p=>{
+  run('done marks the tasks before it; drop frees what depended on it',plan(slip()),async p=>{
     await p.locator('[data-act="catch-up"]').click();
     await p.locator('[data-cu="a2"] [data-v="done"]').click();assert.equal(await p.locator('[data-cu="a1"] [data-v="done"]').getAttribute('aria-pressed'),'true');
     await p.locator('[data-cu="a3"] [data-v="drop"]').click();assert.match(await p.locator('#cu-out').textContent(),/Nothing left to catch up/);
     await p.locator('#cu-go').click();
     assert.deepStrictEqual(await p.evaluate(()=>[task('a1').completed,task('a2').completed,!!task('a3'),task('later').blockers.length]),[true,true,false,0])});
-  await run('warns when the pace misses the exam and never aims past it',plan([T('big',20,{...past,deadline:'2026-12-30T22:30',projectId:'P'})],{exam:'2027-01-04T09:00',settings:{dailyCap:4}}),async p=>{
+  run('warns when the pace misses the exam and never aims past it',plan([T('big',20,{...past,deadline:'2026-12-30T22:30',projectId:'P'})],{exam:'2027-01-04T09:00',settings:{dailyCap:4}}),async p=>{
     await p.locator('[data-act="catch-up"]').click();assert.match(await p.locator('#cu-out').textContent(),/Exam: 1 task won’t be finished in time/);
     await p.locator('[data-cap="10"]').click();assert.match(await p.locator('#cu-out').textContent(),/Exam: all done before/);
     await p.locator('[data-cap="4"]').click();await p.locator('#cu-go').click();assert.equal(await dl(p,'big'),'2027-01-04T09:00')});
-  await run('the pace you pick becomes the daily limit',plan(slip()),async p=>{
+  run('the pace you pick becomes the daily limit',plan(slip()),async p=>{
     await p.locator('[data-act="catch-up"]').click();await p.locator('[data-cap="4"]').click();await p.locator('#cu-go').click();
     assert.equal(await p.evaluate(()=>state.settings.dailyCap),4);assert.ok(await p.evaluate(()=>Math.max(...Object.values(sched.chunks.filter(c=>task(c.taskId).context!=='work').reduce((a,c)=>(a[c.key]=(a[c.key]||0)+c.n,a),{})))<=4))});
-  await run('sessions worked today count towards the daily limit',base([T('a',6,{block:true,study:true}),T('b',8)]),async p=>{
+  run('sessions worked today count towards the daily limit',base([T('a',6,{block:true,study:true}),T('b',8)]),async p=>{
     const today=()=>p.evaluate(()=>sched.chunks.filter(c=>c.taskId==='b'&&c.key==='2027-01-01').length);
     await p.evaluate(()=>startTimer('a'));assert.equal(await today(),2);await p.evaluate(()=>finishSession(180));assert.equal(await today(),2)});
+
+  // ---- study times ----
+  const days=c=>[...new Set(c.map(x=>x.slice(0,10)))];
+  const evening=[E('2027-01-01','08:00','21:00')]; // two sessions left on Friday night
+  run('without the setting a short task splits overnight',base([T('a',3)],{events:evening,settings:{together:false}}),async(p,ch)=>assert.equal(days(await ch('a')).length,2));
+  run('a short task waits for one sitting instead',base([T('a',3)],{events:evening}),async(p,ch)=>assert.deepStrictEqual(await ch('a'),['2027-01-02 08:00-08:25','2027-01-02 08:30-08:55','2027-01-02 09:00-09:25']));
+  run('it still splits rather than miss a deadline',base([T('a',3,{deadline:'2027-01-02T08:30'})],{events:evening}),async(p,ch)=>{const c=await ch('a');assert.equal(days(c).length,2);assert.equal(await p.evaluate(()=>sched.info.a.late),false)});
+  run('it still splits when one sitting is more than a day away',base([T('a',3)],{events:[...evening,E('2027-01-02','08:30','22:00'),E('2027-01-03','08:00','22:00')]}),async(p,ch)=>assert.deepStrictEqual(days(await ch('a')),['2027-01-01','2027-01-02']));
+  run('long tasks still fill the gaps',base([T('a',6)],{events:evening}),async(p,ch)=>assert.equal((await ch('a'))[0],'2027-01-01 21:00-21:25'));
+  run('keeping together never breaks the daily limit or double-books',base(Array.from({length:12},(_,i)=>T('t'+i,1+i%4,{created:i})),{settings:{dailyCap:5},events:[E('2027-01-02','09:00','13:15')]}),async p=>{
+    const r=await p.evaluate(()=>{const d={};sched.chunks.forEach(c=>d[c.key]=(d[c.key]||0)+c.n);return{max:Math.max(...Object.values(d)),n:sched.chunks.length,u:new Set(sched.chunks.map(c=>c.start)).size}});assert.deepStrictEqual(r,{max:5,n:30,u:30})});
+  run('personal sessions and blocks respect the latest finish; work does not',base([T('a',3),T('b',4,{block:true}),T('w',2,{context:'work'})],{events:[E('2027-01-01','08:00','20:00'),E('2027-01-02','08:00','20:00')],routine:[{id:'w',label:'Work',kind:'work',days:[0],start:'21:00',end:'22:00'}],settings:{studyEnd:'21:00'}}),async(p,ch)=>{
+    const all=[...await ch('a'),...await ch('b')];assert.ok(all.length&&all.every(x=>x.slice(-5)<='21:00'),all.join());assert.match((await ch('w'))[0],/21:00-21:25/)});
+  run('nothing personal lands on a rest day, except a pin',base([T('a',20),T('p',1)],{settings:{restDays:[6]},pins:[{id:'q',taskId:'p',date:'2027-01-02',s:600}]}),async(p,ch)=>{assert.ok(!days(await ch('a')).includes('2027-01-02'));assert.deepStrictEqual(await ch('p'),['2027-01-02 10:00-10:25'])});
+  run('the settings save, and warn when an exam no longer fits',plan([T('big',20,{projectId:'P'})],{exam:'2027-01-04T07:00'}),async p=>{
+    await p.evaluate(()=>go('routine'));assert.match(await p.locator('#exam-check').textContent(),/all done before/);
+    await p.locator('[data-act="rest-day"][data-d="0"]').click();await p.locator('[data-act="rest-day"][data-d="6"]').click();
+    assert.match(await p.locator('#exam-check').textContent(),/won’t be finished in time/);
+    await p.locator('#s-se').selectOption('21:00');
+    assert.deepStrictEqual(await p.evaluate(()=>{const S=loadLocal().settings;return[S.restDays,S.studyEnd]}),[[0,6],'21:00'])});
+  await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
