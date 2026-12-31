@@ -1,0 +1,5 @@
+# Personal planner data: keep out of git
+tasks*.json
+tasks*.md
+*.backup.json
+.DS_Store
