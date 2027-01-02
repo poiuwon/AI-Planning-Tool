@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Focusline Planner</title>
 <meta name="claude:search" content="A personal planner that splits tasks into 25-minute focus sessions and schedules them around a weekly routine and calendar. Includes a Pomodoro timer, projects with ordered steps, unbroken blocks for timed papers, a catch-up screen for overdue tasks and a daily review. Dark week-calendar layout with a side panel.">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions":["notifications","menu-bar"]}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -440,7 +441,7 @@ function baseHabits(){
     {id:uid(),label:'Gym',perWeek:4,dur:90,days:[1,2,3,4,5,6,0],windows:['05:00-07:15','20:30-22:30','07:30-13:30']}
   ];
 }
-const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',gcalAllDay:'busy',keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true,together:true,studyEnd:'',restDays:[]};
+const DEFAULT_SETTINGS={wakeWd:'06:00',sleepWd:'22:30',wakeWe:'07:30',sleepWe:'23:00',peak:['early','morning'],dailyCap:8,longAfter:99,focus:25,brk:5,longBrk:15,urgentFirst:false,adminMins:30,adminAt:'start',theme:'dark',gcal:true,gcalIgnore:'',gcalAllDay:'busy',deskMorning:true,deskNext:true,keepAwake:true,chaseOn:true,chaseAt:'09:00',chaseWeekdays:true,together:true,studyEnd:'',restDays:[]};
 function seed(){
   const tasks=myTasks();const j=tasks.find(t=>t.study);const af=af4Project(j.id);
   return {v:6,pristine:true,updatedAt:0,settings:{...DEFAULT_SETTINGS},routine:baseRoutine(),events:[],projects:[af.project],tasks:[...tasks,...af.tasks],
@@ -502,7 +503,12 @@ async function pushRemote(){
   if(!store.ref||!store.ready||state.pristine)return;
   if(store.writing){store.pending=true;return}
   store.writing=true;
-  try{await store.ref.set({json:JSON.stringify(state),at:Date.now()});setSync('cloud')}catch(e){setSync('err')}
+  try{
+    const got=await within(store.ref.get(),10000);if(!got)throw new Error('offline');
+    const d=unwrapSnap(got);let remote=null;try{remote=d&&d.json?JSON.parse(d.json):null}catch(e){}
+    if(remote&&!seedLike(remote)&&(remote.updatedAt||0)>(state.updatedAt||0)){store.writing=store.pending=false;takeRemote(d);setSync('cloud');return} // a window left open must not undo newer changes
+    await store.ref.set({json:JSON.stringify(state),at:Date.now()});setSync('cloud');
+  }catch(e){setSync('err');clearTimeout(saveTimer);saveTimer=setTimeout(pushRemote,60000)}
   store.writing=false;
   if(store.pending){store.pending=false;pushRemote()}
 }
@@ -571,7 +577,7 @@ async function initRemote(){
     const id=await user.id();if(!id)return;
     const ref=db.collection('data/users/'+id).doc('planner');
     const d=unwrapSnap(await within(ref.get(),10000));
-    store.ref=ref;
+    store.ref=ref;store.brief=db.collection('data/users/'+id).doc('brief');
     if(d&&d.json){
       let remote=null;try{remote=JSON.parse(d.json)}catch(e){}
       const rSeed=seedLike(remote),lSeed=seedLike(state);
@@ -1101,6 +1107,7 @@ function renderSide(){
   const tk=dayKey(new Date());
   const todayCh=sched.chunks.filter(c=>c.key===tk);
   const doneMins=state.log.filter(l=>dayKey(l.start)===tk).reduce((a,l)=>a+(l.mins||25),0);
+  html+=deskNudge();
   const slipped=overdueTasks(),slippedIds=new Set(slipped.map(t=>t.id));
   const late=state.tasks.filter(t=>!t.completed&&!t.study&&!slippedIds.has(t.id)&&sched.info[t.id]&&(sched.info[t.id].late||(sched.info[t.id].unplaced&&!sched.info[t.id].waitingOn)));
   if(slipped.length)html+=`<div class="alert wait"><span>↻</span><div><b>${slipped.length} task${slipped.length===1?'':'s'} past ${slipped.length===1?'its':'their'} target day.</b> ${dur(slipped.reduce((a,t)=>a+leftMins(t),0))} of work since ${fmtDay(parseDT(slipped[0].deadline))}. Mark what you’ve done and replan the rest in one go.<div style="margin-top:8px"><button class="btn sm" data-act="catch-up">Catch up</button></div></div></div>`;
@@ -1287,7 +1294,7 @@ function chime(up=true){
   try{const notes=up?[660,880,1100]:[880,660];notes.forEach((f,i)=>{const o=actx.createOscillator(),g=actx.createGain();o.type='sine';o.frequency.value=f;const t=actx.currentTime+i*.18;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.25,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.5);o.connect(g).connect(actx.destination);o.start(t);o.stop(t+.55)})}catch(e){}
 }
 function buzz(){try{navigator.vibrate&&navigator.vibrate([220,120,220,120,400])}catch(e){}}
-function notify(title,body){try{if('Notification' in window&&Notification.permission==='granted')new Notification(title,{body})}catch(e){}}
+function notify(title,body){if(desk.perm.notifications==='granted'){deskSay(title+'. '+body);return}try{if('Notification' in window&&Notification.permission==='granted')new Notification(title,{body})}catch(e){}}
 function askNotify(){try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{})}catch(e){}}
 async function holdWake(){if(!state.settings.keepAwake)return;try{if('wakeLock' in navigator&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}}catch(e){wakeLock=null}}
 function releaseWake(){try{wakeLock&&wakeLock.release()}catch(e){}wakeLock=null}
@@ -1739,6 +1746,101 @@ function addPractice(pid,name){
 /* ================= backup and restore ================= */
 const STATE_V=6; // newest plan format this page can read
 let downloads=null;
+/* ================= laptop app ================= */
+const desk={api:null,mode:'',perm:{},tray:''};
+const DK='focusline.desk';
+const deskMem=()=>{try{return JSON.parse(localStorage.getItem(DK)||'{}')||{}}catch(e){return{}}};
+const deskKeep=o=>{try{localStorage.setItem(DK,JSON.stringify({...deskMem(),...o}))}catch(e){}};
+const cut=(s,n)=>s.length>n?s.slice(0,n-1).trimEnd()+'…':s;
+const deskSay=body=>{try{desk.api.notification.show({body:cut(body,300)}).catch(()=>{})}catch(e){}};
+function dayItems(key){
+  const out=sched.chunks.filter(c=>c.key===key&&task(c.taskId)).map(c=>{const t=task(c.taskId);return{s:+new Date(c.start),e:+new Date(c.end),id:t.id,title:ptagT(t)+t.title}});
+  sched.habits.filter(h=>h.key===key).forEach(h=>out.push({s:+at(key,h.s),e:+at(key,h.e),title:(h.h&&h.h.label)||h.label||'Habit'}));
+  out.sort((a,b)=>a.s-b.s);
+  return out.reduce((l,x)=>{const p=l[l.length-1];if(p&&x.id&&p.id===x.id&&x.s-p.e<=10*6e4){p.e=x.e;p.n++}else l.push({...x,n:1});return l},[]); // back-to-back sessions of one task read as one
+}
+function dayText(){
+  const it=dayItems(dayKey(new Date())).filter(x=>x.e>Date.now()),late=overdueTasks().length;
+  if(!it.length&&!late)return'';
+  const n=it.reduce((a,x)=>a+(x.id?x.n:0),0);
+  return (it.length?`Today: ${n?`${n} session${n===1?'':'s'}`:'no sessions'}. ${it.slice(0,4).map(x=>`${fmtT(x.s)} ${cut(x.title,42)}`).join(' · ')}${it.length>4?` · and ${it.length-4} more`:''}.`:'Nothing planned today.')+(late?` ${late} to catch up.`:'');
+}
+function deskTick(){
+  if(desk.mode!=='app')return;
+  const now=new Date(),S=state.settings,mem=deskMem(),tk=dayKey(now),we=now.getDay()===0||now.getDay()===6,T=state.timer;
+  const next=dayItems(tk).find(x=>x.s>now.getTime()-6e4);
+  if(desk.perm.notifications==='granted'){
+    const m=minsOf(now);
+    if(S.deskMorning&&mem.morning!==tk&&m>=toMin(we?S.wakeWe:S.wakeWd)&&m<14*60){const x=dayText();deskKeep({morning:tk});if(x)deskSay(x)}
+    const gap=next?next.s-now.getTime():Infinity,k=next&&(next.id||next.title);
+    // A session you skip moves to the next gap, so one task is named at most every 2 hours
+    if(S.deskNext&&!T&&gap<=5*6e4&&gap>-6e4&&!(mem.key===k&&now-mem.at<2*36e5)){deskKeep({key:k,at:+now});deskSay(`At ${fmtT(next.s)}: ${next.title} (${dur(next.id?next.n*25:(next.e-next.s)/6e4)}${next.id&&next.n>1&&!task(next.id).block?` in ${next.n} sessions`:''})`)}
+  }
+  if(desk.perm['menu-bar']==='granted')deskTray(next,T);
+}
+function deskTray(next,T){
+  const t=T&&task(T.taskId),left=T?Math.ceil((T.phase==='focus'?focusLeft(T):T.endsAt-Date.now())/6e4):0;
+  const title=T?(T.phase==='break'?`Break ${Math.max(0,left)}m`:T.pausedAt?'Paused':left>0?`${left}m left`:`+${-left}m`):next?cut(`${fmtT(next.s)} ${next.title}`,28):'All clear';
+  const items=dayItems(dayKey(new Date())).filter(x=>x.e>Date.now()),go1=!T&&items.find(x=>x.id);
+  const show=()=>desk.api.window.show().catch(()=>{});
+  const menu=[...(T?[{label:cut(t?t.title:'Session',60),enabled:false},{type:'separator'}]:[]),
+    ...(items.length?items.slice(0,8).map(x=>({label:`${fmtT(x.s)}  ${cut(x.title,60)}`,click:show})):[{label:'Nothing more today',enabled:false}]),
+    {type:'separator'},...(go1?[{label:`Start: ${cut(go1.title,50)}`,click:()=>{if(!state.timer&&task(go1.id)){startTimer(go1.id);deskTick()}}}]:[]),{label:'Open planner',click:show}];
+  const sig=title+JSON.stringify(menu);if(sig===desk.tray)return;desk.tray=sig;
+  desk.api.tray.set({icon:deskIcon(36,true),title,toolTip:cut(title,100),menu}).catch(()=>{desk.tray=''});
+}
+function deskIcon(n,plain){
+  const c=document.createElement('canvas');c.width=c.height=n;const g=c.getContext('2d'),u=n/100;
+  if(!plain){g.fillStyle='#0b0f1a';g.beginPath();g.roundRect(0,0,n,n,22*u);g.fill()}
+  const arc=(a,b,col)=>{g.strokeStyle=col;g.lineWidth=(plain?13:10)*u;g.lineCap='round';g.beginPath();g.arc(n/2,n/2,(plain?40:30)*u,a,b);g.stroke()};
+  if(!plain)arc(0,7,'#2b3550');arc(-Math.PI/2,Math.PI*.9,plain?'#000':'#4cceff');
+  g.fillStyle=plain?'#000':'#4cceff';g.beginPath();g.arc(n/2,n/2,(plain?14:10)*u,0,7);g.fill();
+  return c.toDataURL('image/png');
+}
+async function deskPerms(ask){
+  try{const names=['notifications','menu-bar'];desk.perm=await(ask?desk.api.permissions.request(names):desk.api.permissions.state())||{}}catch(e){if(ask)toast('That couldn’t be turned on. Try again in a moment')}
+}
+async function initDesktop(){
+  if(!window.claude||!window.claude.use)return;
+  try{
+    desk.api=await claude.use('desktop');if(!desk.api)return;
+    if(desk.api.notification){
+      desk.mode='app';try{desk.api.app.dock.setIcon(deskIcon(256)).catch(()=>{})}catch(e){}
+      await deskPerms();setTimeout(deskTick,15000);setInterval(async()=>{if(desk.perm.notifications!=='granted'||desk.perm['menu-bar']!=='granted')await deskPerms();deskTick()},20000); // the first wait lets sync and the calendar load
+    }else if(desk.api.install)desk.mode=await desk.api.install.state();
+    if(!sheetOpen()&&!drag)render();
+  }catch(e){}
+}
+function deskCard(){
+  const S=state.settings,p=desk.perm,on=p.notifications==='granted',bar=p['menu-bar']==='granted',no=p.notifications==='denied'||p['menu-bar']==='denied';
+  const body=desk.mode==='app'?`<div class="alert ${on?'info':'wait'}" style="font-size:14px"><span>${on?'●':'○'}</span><div>${on?'Notifications are on':'Notifications are off'}${bar?', and what’s next shows in your menu bar or system tray':''}.</div></div>
+      ${on&&bar?'':`<button class="btn primary" data-act="${no?'desk-manage':'desk-on'}" style="align-self:flex-start">${no?'Open permissions':'Turn on notifications'}</button>`}`
+    :desk.mode==='available'?'<p class="help">Install it as an app and it tells you what’s next, so you don’t have to check.</p><button class="btn primary" data-act="desk-install" style="align-self:flex-start">Install on this computer</button>'
+    :desk.mode==='installed'?'<p class="help">It’s installed on this computer. Keep it running and it tells you what’s next.</p><button class="btn primary" data-act="desk-open" style="align-self:flex-start">Open the app</button>'
+    :'<p class="help">Open this planner in the Claude app on your computer and an Install button appears here. The installed app tells you what’s next, so you don’t have to check.</p>';
+  return `<div class="card form" id="desk-card"><h3>On your laptop</h3>${body}
+      <label class="toggle"><input type="checkbox" data-set="deskMorning" ${S.deskMorning?'checked':''}><span><b>Morning summary</b><br><span class="help">Your day in one notification, when you wake or first open your laptop.</span></span></label>
+      <label class="toggle"><input type="checkbox" data-set="deskNext" ${S.deskNext?'checked':''}><span><b>5 minutes before each task</b><br><span class="help">One per task, not one per session, and none while a timer is running.</span></span></label></div>`;
+}
+const deskNudge=()=>{
+  if(desk.mode==='app'&&(desk.perm.notifications==='prompt'||desk.perm['menu-bar']==='prompt'))return '<div class="alert info"><span>●</span><div><b>Notifications need your OK.</b> Your computer asks once, and again after each planner update.<div style="margin-top:8px"><button class="btn sm" data-act="desk-on">Turn on notifications</button></div></div></div>';
+  if(desk.mode==='available'&&!deskMem().later)return '<div class="alert info"><span>●</span><div><b>Stop having to check.</b> Install the planner on this computer and it tells you what’s next.<div style="margin-top:8px" class="btn-row"><button class="btn sm" data-act="desk-install">Install</button><button class="btn ghost sm" data-act="desk-later">Not now</button></div></div></div>';
+  return '';
+};
+/* A short copy of the week, for the morning message that Claude sends to your phone */
+let briefSig='',briefAt=0;
+function makeBrief(){
+  const t0=startOfDay(new Date()),days=[];
+  for(let i=0;i<7;i++){const key=dayKey(addDays(t0,i));days.push({date:key,items:dayItems(key).map(x=>({from:fmtT(x.s),to:fmtT(x.e),title:cut(x.title,90)}))})}
+  return{days,overdue:overdueTasks().length,exams:examCheck(sched).map(x=>({name:x.p.name,fits:!x.over}))};
+}
+async function pushBrief(){
+  if(!store.brief||!store.ready||seedLike(state)||gcal.status==='loading')return;
+  const b=makeBrief(),sig=JSON.stringify(b);
+  if(sig===briefSig?Date.now()-briefAt<6*36e5:Date.now()-briefAt<5*6e4)return;
+  const was=[briefSig,briefAt];briefSig=sig;briefAt=Date.now();
+  try{await store.brief.set({...b,at:new Date().toISOString()})}catch(e){briefSig=was[0]}
+}
 async function initDownloads(){if(!window.claude||!window.claude.use)return;try{downloads=await within(claude.use('downloads'),10000)}catch(e){}}
 const backupText=()=>JSON.stringify({app:'focusline',savedAt:Date.now(),state});
 function markBackup(msg){state.lastBackup=Date.now();save({auto:true});if(ui.view==='routine')renderRoutine();toast(msg)}
@@ -1843,6 +1945,7 @@ function renderRoutine(){
       <div style="display:flex;justify-content:space-between;align-items:center"><h3>Regular commitments</h3><button class="btn sm" data-act="new-routine">+ Add</button></div>
       <div class="rlist">${rows.map(r=>`<div class="rrow" data-act="edit-routine" data-id="${r.id}"><span class="sw" style="background:${sw[r.kind]}"></span><div><div class="tt">${esc(r.label)}</div><div class="sub">${KINDS[r.kind]} · ${dayStr(r.days)} · <span class="mono">${r.start}–${r.end}</span></div></div><span class="muted">›</span></div>`).join('')}</div>
     </div>
+    ${deskCard()}
     <div class="card form">
       <h3>Google Calendar</h3>
       <label class="toggle"><input type="checkbox" data-set="gcal" ${S.gcal?'checked':''}><span><b>Block time for my calendar events</b><br><span class="help">Calls and meetings in the next 4 months are treated as busy. Ones marked “Free” aren’t. Read only: nothing is written to your calendar.</span></span></label>
@@ -2286,6 +2389,11 @@ document.addEventListener('click',e=>{
     case 'toggle-done':{const t=task(id);if(t.completed){uncompleteTask(t);save();refresh()}else completeWithUndo(t);break}
     case 'complete-task':{closeSheet();completeWithUndo(task(id));break}
     case 'del-task':{const t=task(id);state.tasks=state.tasks.filter(x=>x.id!==id);state.tasks.forEach(x=>x.blockers=(x.blockers||[]).filter(b=>b!==id));state.pins=state.pins.filter(p=>p.taskId!==id);if(state.timer&&state.timer.taskId===id)state.timer=null;save();closeSheet();refresh();toast(`Deleted “${t.title}”`);break}
+    case 'desk-on':deskPerms(true).then(()=>{refresh();deskTick();if(desk.perm.notifications==='granted')deskSay(dayText()||'Notifications are on. Nothing is planned today.')});break;
+    case 'desk-manage':desk.api.permissions.manage().catch(()=>{}).then(()=>deskPerms()).then(()=>{refresh();deskTick()});break;
+    case 'desk-install':desk.api.install.request().then(async r=>{if(r==='failed'||r==='unavailable')toast('It couldn’t be installed from here. Use “Install as app” in the menu above the planner');desk.mode=await desk.api.install.state();refresh()}).catch(()=>toast('Use “Install as app” in the menu above the planner'));break;
+    case 'desk-open':if(desk.api.install.open)desk.api.install.open().catch(()=>{});else toast('Open Focusline Planner from your apps');break;
+    case 'desk-later':deskKeep({later:1});refresh();break;
     case 'start':{const t=task(id);if(t&&t.hold)delete t.hold;startTimer(id);break}
     case 'chase-list':openChaseSheet();break;
     case 'skip-one':{const rid=a.dataset.rid,key=a.dataset.key;state.skips.push({rid,date:key});const today=dayKey(new Date());state.skips=state.skips.filter(x=>x.date>=dayKey(addDays(new Date(),-14)));save();closeSheet();refresh({animate:true,diff:true,diffMsg:`Removed for ${relDay(parseKey(key))} only`});setTimeout(()=>toast(`Removed for ${relDay(parseKey(key))} only`,'Undo',()=>{state.skips=state.skips.filter(x=>!(x.rid===rid&&x.date===key));save();refresh({animate:true})}),400);break}
@@ -2376,7 +2484,8 @@ if(state.timer&&state.timer.phase==='focus'&&!state.timer.pausedAt)holdWake();
 setInterval(tick,500);
 let lastMin=new Date().getMinutes();
 setInterval(()=>{if(pendingRemote&&!sheetOpen()&&!drag)applyRemote(pendingRemote);const m=new Date().getMinutes();if(m!==lastMin&&!drag&&!$('#sheet-wrap').classList.contains('open')){lastMin=m;refresh();checkLookback();checkChase()}},5000);
-initRemote();initAI();initGcal();initDownloads();
+setInterval(pushBrief,20000);
+initRemote();initAI();initGcal();initDownloads();initDesktop();
 setTimeout(promptIfBehind,3000);
 setTimeout(checkLookback,4000);
 setTimeout(checkChase,5000);

@@ -241,6 +241,40 @@ const E=(date,start,end)=>({id:date+start,label:'busy',date,start,end});
     assert.equal(await p.locator('.dh .ad').count(),6);assert.equal(await p.locator('.col .gc').count(),1);
     await p.locator('.dh.today .ad').click();assert.match(await p.locator('#sheet').textContent(),/All day/);await p.locator('[data-act="gcal-hide"]').click();
     assert.equal(await p.locator('.dh.today .ad').count(),0);assert.equal(await p.locator('.dh .ad').count(),5)});
+  const desktop=(p,perm)=>p.evaluate(async perm=>{
+    window.said=[];window.trays=[];const st={notifications:perm,'menu-bar':perm};
+    window.claude={use:async n=>n==='desktop'?{notification:{show:async o=>{said.push(o.body)}},tray:{set:async o=>{trays.push(o);return true}},window:{show:async()=>{}},app:{dock:{setIcon:async()=>({written:true})}},
+      permissions:{state:async()=>({...st}),request:async()=>{st.notifications=st['menu-bar']='granted';return{...st}}}}:null};
+    await initDesktop()},perm);
+  const wait=async(p,min)=>{for(let i=0;i<min*3;i++){await p.clock.runFor(20000);await p.evaluate(()=>Promise.resolve())}};
+  run('the laptop app names each task once, and is silent while a timer runs',base([T('a',3,{priority:'high',deadline:'2027-01-01T20:00'}),T('b',2,{deadline:'2027-01-02T20:00'})]),async p=>{
+    await desktop(p,'granted');const first=await p.evaluate(()=>+new Date(sched.chunks[0].start));
+    await p.evaluate(()=>{deskKeep({morning:dayKey(new Date())})});
+    await p.clock.setSystemTime(first-7*6e4);await p.evaluate(()=>refresh());await wait(p,1);assert.equal(await p.evaluate(()=>said.length),0);
+    await wait(p,3);assert.equal(await p.evaluate(()=>said.length),1);assert.match(await p.evaluate(()=>said[0]),/^At \d\d:\d\d: a \(/);
+    await wait(p,40);assert.equal(await p.evaluate(()=>said.filter(x=>/: a /.test(x)).length),1);
+    assert.match(await p.evaluate(()=>trays.at(-1).title),/^\d\d:\d\d a$/);
+    await p.evaluate(()=>{localStorage.removeItem(DK);deskKeep({morning:dayKey(new Date())});said.length=0;startTimer('b')});await wait(p,2);
+    assert.equal(await p.evaluate(()=>said.length),0);assert.match(await p.evaluate(()=>trays.at(-1).title),/^2\dm left$/)});
+  run('the morning summary comes once a day and names what is late',base([T('a',2,{deadline:'2026-12-20T20:00',soft:true}),T('b',2)]),async p=>{
+    await p.clock.setSystemTime(new Date('2027-01-02T07:00:00Z'));await p.evaluate(()=>{refresh()});await desktop(p,'granted');
+    await p.evaluate(()=>{state.settings.deskNext=false});await wait(p,2);assert.equal(await p.evaluate(()=>said.length),0);
+    await p.clock.setSystemTime(new Date('2027-01-02T09:30:00Z'));await p.evaluate(()=>refresh());await wait(p,3);
+    assert.equal(await p.evaluate(()=>said.length),1);assert.match(await p.evaluate(()=>said[0]),/^Today: 4 sessions\. .*1 to catch up\.$/)});
+  run('notifications wait for a click, then confirm with the day',base([T('a',2)]),async p=>{
+    await desktop(p,'prompt');await wait(p,2);assert.equal(await p.evaluate(()=>said.length+trays.length),0);
+    await p.locator('#side [data-act="desk-on"]').click();await p.evaluate(()=>Promise.resolve());await p.clock.runFor(100);
+    assert.equal(await p.evaluate(()=>said.length),1);assert.equal(await p.locator('#side [data-act="desk-on"]').count(),0);
+    await p.evaluate(()=>go('routine'));assert.match(await p.locator('#desk-card').textContent(),/Notifications are on/)});
+  run('a window left open never saves over newer changes',base([T('a',2)]),async p=>{
+    const r=await p.evaluate(async()=>{const newer=JSON.parse(JSON.stringify(state));newer.updatedAt=Date.now()+1e6;newer.tasks[0].title='changed on phone';newer.log=[{taskId:'a',start:1,mins:5}];
+      let doc={json:JSON.stringify(newer)},sets=0;store.ref={get:async()=>({data:()=>doc}),set:async d=>{sets++;doc=d}};store.ready=true;
+      state.log=[{taskId:'a',start:1,mins:5}];save({auto:true});await pushRemote();const a=[sets,state.tasks[0].title];
+      state.updatedAt=newer.updatedAt+1;state.tasks[0].title='mine';await pushRemote();return[...a,sets,JSON.parse(doc.json).tasks[0].title]});
+    assert.deepStrictEqual(r,[0,'changed on phone',1,'mine'])});
+  run('the week copy for the phone message holds times, titles and what is late',base([T('a',2,{deadline:'2026-12-20T20:00',soft:true})]),async p=>{
+    const b=await p.evaluate(async()=>{let d=null,n=0;state.log=[{taskId:'a',start:1,mins:5}];store.ready=true;store.brief={set:async x=>{d=x;n++}};await pushBrief();await pushBrief();return{...d,n}});
+    assert.equal(b.n,1);assert.equal(b.days.length,7);assert.equal(b.overdue,1);const all=b.days.flatMap(x=>x.items);assert.equal(all.length,1);assert.equal(all[0].title,'a');assert.match(all[0].from,/^\d\d:\d\d$/)});
   await Promise.all(Array.from({length:4},async()=>{while(jobs.length)await exec(...jobs.shift())}));
   console.log(n+' passed');await b.close();
 })();
